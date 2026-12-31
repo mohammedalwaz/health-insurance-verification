@@ -1,7 +1,73 @@
 """Rule-based policy verification engine (kept separate from calculation logic)."""
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from .models import ExpenseInput, PolicyCreate, RuleCheckResult
+
+
+def apply_global_rules_to_policy(
+    policy: PolicyCreate, global_rules: List[Dict[str, Any]]
+) -> Tuple[PolicyCreate, List[str]]:
+    """
+    Merge active admin-managed global baseline rules with policy-specific conditions.
+    Policy-specific values extracted from uploaded PDFs take precedence when explicitly set,
+    while global rules supply baselines/floors and are clearly noted.
+    """
+    if not global_rules:
+        return policy, []
+
+    updated = policy.model_copy(deep=True)
+    notes: List[str] = []
+
+    for r in global_rules:
+        if not r.get("is_active", True):
+            continue
+        code = r.get("rule_code", "")
+        val = r.get("threshold_value")
+        params = r.get("rule_params") or {}
+
+        if code == "GLOBAL_ROOM_RENT" and val is not None:
+            if updated.room_rent_limit_per_day is None and updated.room_rent_limit_percent is None:
+                updated.room_rent_limit_per_day = float(val)
+                notes.append(f"Applied Admin Global Rule: Room Rent Cap INR {float(val):,.0f}/day.")
+
+        elif code == "GLOBAL_ICU_LIMIT" and val is not None:
+            if updated.icu_limit_per_day is None:
+                updated.icu_limit_per_day = float(val)
+                notes.append(f"Applied Admin Global Rule: ICU Limit INR {float(val):,.0f}/day.")
+
+        elif code == "GLOBAL_INITIAL_WAIT" and val is not None:
+            if updated.waiting_period_days < int(float(val)):
+                updated.waiting_period_days = int(float(val))
+                notes.append(f"Applied Admin Global Rule: Initial Waiting Period {int(float(val))} days.")
+
+        elif code == "GLOBAL_PED_WAIT" and val is not None:
+            if updated.ped_waiting_period_months < int(float(val)):
+                updated.ped_waiting_period_months = int(float(val))
+                notes.append(f"Applied Admin Global Rule: PED Waiting Period {int(float(val))} months.")
+
+        elif code == "GLOBAL_CO_PAYMENT" and val is not None:
+            if updated.co_payment_percent < float(val):
+                updated.co_payment_percent = float(val)
+                notes.append(f"Applied Admin Global Rule: Co-payment floor {float(val)}%.")
+
+        elif code == "GLOBAL_DEDUCTIBLE" and val is not None:
+            if updated.deductible_amount < float(val):
+                updated.deductible_amount = float(val)
+                notes.append(f"Applied Admin Global Rule: Deductible floor INR {float(val):,.0f}.")
+
+        elif code == "GLOBAL_SUB_LIMITS" and isinstance(params, dict):
+            for k, v in params.items():
+                if k not in updated.sub_limits:
+                    updated.sub_limits[k] = float(v)
+                    notes.append(f"Applied Admin Global Sub-limit: {k} = INR {float(v):,.0f}.")
+
+        elif code == "GLOBAL_EXCLUSIONS" and isinstance(params, dict):
+            for item in params.get("items", []):
+                if item not in updated.exclusions:
+                    updated.exclusions.append(item)
+                    notes.append(f"Applied Admin Global Exclusion: {item}.")
+
+    return updated, notes
 
 
 def resolve_effective_room_limit(policy: PolicyCreate) -> Optional[float]:
@@ -33,9 +99,24 @@ def find_matching_sub_limit(policy: PolicyCreate, treatment_name: str) -> Option
     return None
 
 
-def verify_policy_rules(policy: PolicyCreate, expenses: ExpenseInput) -> List[RuleCheckResult]:
+def verify_policy_rules(
+    policy: PolicyCreate,
+    expenses: ExpenseInput,
+    global_rule_notes: Optional[List[str]] = None,
+) -> List[RuleCheckResult]:
     """Evaluate all policy rules against hospitalization expenses and return clear reasons."""
     results: List[RuleCheckResult] = []
+
+    if global_rule_notes:
+        results.append(
+            RuleCheckResult(
+                rule_code="ADMIN_GLOBAL_RULES_SYNC",
+                rule_name="Admin Baseline Rules Applied",
+                category="coverage",
+                status="WARNING",
+                reason=" | ".join(global_rule_notes),
+            )
+        )
 
     # 1. Exclusion check
     matched_excl = find_matching_exclusion(policy, expenses.treatment_name)

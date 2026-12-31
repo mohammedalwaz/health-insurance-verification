@@ -1,9 +1,19 @@
+import { supabase } from './supabaseClient';
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
+async function getAuthHeaders() {
+  const { data } = await supabase.auth.getSession();
+  const token = data?.session?.access_token;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 async function request(path, options = {}) {
+  const authHeaders = await getAuthHeaders();
   const res = await fetch(`${API_BASE}${path}`, {
     headers: {
       'Content-Type': 'application/json',
+      ...authHeaders,
       ...(options.headers || {}),
     },
     ...options,
@@ -23,6 +33,12 @@ async function request(path, options = {}) {
 
 export const api = {
   health: () => request('/api/health'),
+  getMe: () => request('/api/auth/me'),
+  updateProfile: (fullName) =>
+    request('/api/auth/profile', {
+      method: 'PUT',
+      body: JSON.stringify({ full_name: fullName }),
+    }),
 
   extractPolicyText: (rawText, filename) =>
     request('/api/policies/extract-text', {
@@ -31,10 +47,12 @@ export const api = {
     }),
 
   extractPolicyPdfFallback: async (file) => {
+    const authHeaders = await getAuthHeaders();
     const form = new FormData();
     form.append('file', file);
     const res = await fetch(`${API_BASE}/api/policies/extract-pdf`, {
       method: 'POST',
+      headers: authHeaders,
       body: form,
     });
     if (!res.ok) {
@@ -58,6 +76,7 @@ export const api = {
 
   listPolicies: () => request('/api/policies'),
   listTreatments: () => request('/api/treatments'),
+  listExpenseCategories: () => request('/api/expense-categories'),
   getTreatmentCosts: (treatmentId) => request(`/api/treatments/${treatmentId}/costs`),
 
   verifyClaim: (payload) =>
@@ -75,9 +94,10 @@ export const api = {
   listSimulations: () => request('/api/simulations'),
 
   downloadPdfReport: async (payload) => {
+    const authHeaders = await getAuthHeaders();
     const res = await fetch(`${API_BASE}/api/reports/pdf`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -85,4 +105,61 @@ export const api = {
     }
     return res.blob();
   },
+
+  // Administrator APIs
+  adminGetDashboard: () => request('/api/admin/dashboard'),
+  adminListUsers: (search = '') =>
+    request(`/api/admin/users${search ? `?search=${encodeURIComponent(search)}` : ''}`),
+  adminUpdateUser: (userId, payload) =>
+    request(`/api/admin/users/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  adminCreateTreatment: (payload) =>
+    request('/api/admin/treatments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  adminUpdateTreatment: (id, payload) =>
+    request(`/api/admin/treatments/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  adminDeleteTreatment: (id) =>
+    request(`/api/admin/treatments/${id}`, { method: 'DELETE' }),
+  adminCreateExpenseCategory: (payload) =>
+    request('/api/admin/expense-categories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  adminUpsertCost: (payload) =>
+    request('/api/admin/costs', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminListRules: () => request('/api/admin/rules'),
+  adminCreateRule: (payload) =>
+    request('/api/admin/rules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  adminUpdateRule: (id, payload) =>
+    request(`/api/admin/rules/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  adminDeleteRule: (id) =>
+    request(`/api/admin/rules/${id}`, { method: 'DELETE' }),
+
+  adminListVerifications: (search = '', z3Status = 'ALL') => {
+    const params = new URLSearchParams();
+    if (search) params.set('search', search);
+    if (z3Status && z3Status !== 'ALL') params.set('z3_status', z3Status);
+    const qs = params.toString();
+    return request(`/api/admin/verifications${qs ? `?${qs}` : ''}`);
+  },
+  adminListPolicies: () => request('/api/admin/policies'),
+  adminGetAnalytics: (days = 90) => request(`/api/admin/analytics?days=${days}`),
 };

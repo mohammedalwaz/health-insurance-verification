@@ -9,7 +9,17 @@ import ManualExpenseSection from './components/ManualExpenseSection';
 import VerificationSection from './components/VerificationSection';
 import SimulationSection from './components/SimulationSection';
 import ReportsSection from './components/ReportsSection';
+import AccountSection from './components/AccountSection';
+import WelcomeAuthPage from './components/WelcomeAuthPage';
+import AdminNavbar from './components/admin/AdminNavbar';
+import AdminDashboardSection from './components/admin/AdminDashboardSection';
+import AdminUsersSection from './components/admin/AdminUsersSection';
+import AdminTreatmentsSection from './components/admin/AdminTreatmentsSection';
+import AdminRulesSection from './components/admin/AdminRulesSection';
+import AdminMonitoringSection from './components/admin/AdminMonitoringSection';
+import AdminAnalyticsSection from './components/admin/AdminAnalyticsSection';
 import { api } from './services/api';
+import { supabase } from './services/supabaseClient';
 
 const DEFAULT_POLICY = {
   policyholder_name: '',
@@ -49,7 +59,10 @@ const DEFAULT_EXPENSES = {
 };
 
 export default function App() {
+  const [authLoading, setAuthLoading] = useState(true);
+  const [currentUser, setCurrentUser] = useState(null);
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [adminTab, setAdminTab] = useState('admin-dashboard');
   const [backendOnline, setBackendOnline] = useState(false);
   const [policy, setPolicy] = useState(DEFAULT_POLICY);
   const [policyId, setPolicyId] = useState(null);
@@ -68,23 +81,70 @@ export default function App() {
     setTimeout(() => setToast(null), 5000);
   };
 
+  const loadTreatments = () => {
+    api
+      .listTreatments()
+      .then((res) => {
+        const list = res.treatments || [];
+        setTreatments(list);
+        if (list.length > 0 && !selectedTreatmentId) {
+          setSelectedTreatmentId(list[0].id);
+        }
+      })
+      .catch(() => {});
+  };
+
+  const syncAuthenticatedUser = async () => {
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (!data?.session) {
+        setCurrentUser(null);
+        return;
+      }
+      const me = await api.getMe();
+      setCurrentUser(me);
+      if (me.role === 'admin') {
+        setAdminTab('admin-dashboard');
+      } else {
+        setActiveTab('dashboard');
+      }
+    } catch (err) {
+      await supabase.auth.signOut();
+      setCurrentUser(null);
+      notify('error', err.message || 'Session verification failed.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   useEffect(() => {
     api
       .health()
       .then((res) => setBackendOnline(res.status === 'ok'))
       .catch(() => setBackendOnline(false));
 
-    api
-      .listTreatments()
-      .then((res) => {
-        const list = res.treatments || [];
-        setTreatments(list);
-        if (list.length > 0) {
-          setSelectedTreatmentId(list[0].id);
-        }
-      })
-      .catch(() => {});
+    loadTreatments();
+    syncAuthenticatedUser();
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        setCurrentUser(null);
+        setVerification(null);
+        setSimulationData(null);
+        setPolicyId(null);
+      }
+    });
+    return () => authListener?.subscription?.unsubscribe();
   }, []);
+
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
+    setCurrentUser(null);
+    setVerification(null);
+    setSimulationData(null);
+    setPolicyId(null);
+    notify('success', 'Logged out successfully.');
+  };
 
   const handlePolicyExtracted = (result, filename) => {
     const ext = result.extracted || {};
@@ -173,6 +233,65 @@ export default function App() {
     }
   };
 
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-900 text-slate-200 text-sm">
+        Verifying secure session...
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return <WelcomeAuthPage onAuthSuccess={syncAuthenticatedUser} />;
+  }
+
+  const toastBanner = toast && (
+    <div
+      className={`fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-lg text-sm font-medium border ${
+        toast.type === 'error'
+          ? 'bg-rose-50 border-rose-200 text-rose-900'
+          : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+      }`}
+    >
+      {toast.type === 'error' ? (
+        <AlertCircle className="w-4 h-4 text-rose-600" />
+      ) : (
+        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+      )}
+      <span>{toast.message}</span>
+      <button onClick={() => setToast(null)} className="ml-2 text-slate-400 hover:text-slate-600">
+        <X className="w-4 h-4" />
+      </button>
+    </div>
+  );
+
+  // Strict Role-Based Dashboard Routing: Admin vs Normal User
+  if (currentUser.role === 'admin') {
+    return (
+      <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50">
+        <AdminNavbar
+          activeTab={adminTab}
+          setActiveTab={setAdminTab}
+          user={currentUser}
+          onLogout={handleLogout}
+        />
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+          {toastBanner}
+          {adminTab === 'admin-dashboard' && <AdminDashboardSection notify={notify} />}
+          {adminTab === 'admin-users' && (
+            <AdminUsersSection currentAdminId={currentUser.id} notify={notify} />
+          )}
+          {adminTab === 'admin-treatments' && (
+            <AdminTreatmentsSection notify={notify} onDataChanged={loadTreatments} />
+          )}
+          {adminTab === 'admin-rules' && <AdminRulesSection notify={notify} />}
+          {adminTab === 'admin-monitoring' && <AdminMonitoringSection notify={notify} />}
+          {adminTab === 'admin-analytics' && <AdminAnalyticsSection notify={notify} />}
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50">
       <Navbar
@@ -180,28 +299,12 @@ export default function App() {
         setActiveTab={setActiveTab}
         backendOnline={backendOnline}
         z3Status={verification?.z3_verification?.status}
+        user={currentUser}
+        onLogout={handleLogout}
       />
 
       <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
-        {toast && (
-          <div
-            className={`fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-lg text-sm font-medium border ${
-              toast.type === 'error'
-                ? 'bg-rose-50 border-rose-200 text-rose-900'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-            }`}
-          >
-            {toast.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 text-rose-600" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            )}
-            <span>{toast.message}</span>
-            <button onClick={() => setToast(null)} className="ml-2 text-slate-400 hover:text-slate-600">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
+        {toastBanner}
 
         {activeTab === 'dashboard' && (
           <DashboardSection
@@ -274,6 +377,21 @@ export default function App() {
             expenses={expenses}
             verification={verification}
             simulationData={simulationData}
+            notify={notify}
+          />
+        )}
+
+        {activeTab === 'account' && (
+          <AccountSection
+            user={currentUser}
+            onProfileUpdated={(updated) => setCurrentUser((u) => ({ ...u, full_name: updated.full_name }))}
+            onLoadPolicy={(p) => {
+              setPolicy(p);
+              setPolicyId(p.id);
+              setActiveTab('policy');
+              notify('success', `Loaded policy '${p.policy_name}'.`);
+            }}
+            onLogout={handleLogout}
             notify={notify}
           />
         )}

@@ -1,13 +1,21 @@
-"""FastAPI API routes for policy extraction, verification, simulation, and reporting."""
+"""FastAPI API routes for auth, user operations, verification, simulation, and admin."""
 
-from fastapi import APIRouter, File, HTTPException, Response, UploadFile
+from typing import Optional
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from .auth import AuthenticatedUser, get_current_user, require_admin
 from .calculator import calculate_insurance_claim
 from .cost_estimator import get_cost_estimates_for_treatment, get_treatments_with_costs
 from .database import DatabaseService
 from .models import (
+    AdminCostUpsertRequest,
+    AdminExpenseCategoryRequest,
+    AdminPolicyRuleRequest,
+    AdminTreatmentRequest,
+    AdminUserUpdateRequest,
     PolicyCreate,
     PolicyExtractionResponse,
     PolicyTextExtractRequest,
+    ProfileUpdateRequest,
     ReportRequest,
     ScenarioSimulationRequest,
     ScenarioSimulationResponse,
@@ -17,7 +25,7 @@ from .models import (
 from .pdf_processor import extract_text_from_pdf_bytes
 from .policy_extractor import extract_policy_fields
 from .report_generator import generate_pdf_report
-from .rule_engine import verify_policy_rules
+from .rule_engine import apply_global_rules_to_policy, verify_policy_rules
 from .simulator import run_scenario_simulation
 from .z3_verifier import verify_with_z3
 
@@ -29,9 +37,13 @@ EDUCATIONAL_DISCLAIMER = (
 )
 
 
-def _get_db() -> DatabaseService:
-    return DatabaseService()
+def _get_db(user: Optional[AuthenticatedUser] = None) -> DatabaseService:
+    return DatabaseService(access_token=user.access_token if user else None)
 
+
+# ==========================================
+# Public & Health
+# ==========================================
 
 @router.get("/health")
 def health_check():
@@ -39,8 +51,63 @@ def health_check():
     return {"status": "ok", "supabase_connected": db.is_connected}
 
 
+@router.get("/treatments")
+def list_treatments():
+    """Return available treatments for hospitalization cost estimation."""
+    db = _get_db()
+    return {"treatments": get_treatments_with_costs(db)}
+
+
+@router.get("/expense-categories")
+def list_expense_categories():
+    db = _get_db()
+    return {"categories": db.list_expense_categories()}
+
+
+@router.get("/treatments/{treatment_id}/costs")
+def get_treatment_costs(treatment_id: str):
+    """Return Low, Average, High illustrative Indian healthcare cost estimates."""
+    db = _get_db()
+    result = get_cost_estimates_for_treatment(db, treatment_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="Treatment not found.")
+    return result
+
+
+# ==========================================
+# Authenticated User Profile & Account
+# ==========================================
+
+@router.get("/auth/me")
+def get_me(user: AuthenticatedUser = Depends(get_current_user)):
+    """Return authoritative authenticated user profile and role from Supabase."""
+    return {
+        "id": user.id,
+        "email": user.email,
+        "full_name": user.full_name,
+        "role": user.role,
+        "is_active": user.is_active,
+    }
+
+
+@router.put("/auth/profile")
+def update_my_profile(
+    payload: ProfileUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    db = _get_db(user)
+    return db.update_user_profile(user.id, payload.full_name)
+
+
+# ==========================================
+# User Policy, Verification, Simulation, PDF
+# ==========================================
+
 @router.post("/policies/extract-text", response_model=PolicyExtractionResponse)
-def extract_policy_from_text(payload: PolicyTextExtractRequest):
+def extract_policy_from_text(
+    payload: PolicyTextExtractRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
     """Extract policy fields from text (extracted in browser via PDF.js)."""
     extracted, unavailable, notes = extract_policy_fields(payload.raw_text)
     return PolicyExtractionResponse(
@@ -52,7 +119,10 @@ def extract_policy_from_text(payload: PolicyTextExtractRequest):
 
 
 @router.post("/policies/extract-pdf", response_model=PolicyExtractionResponse)
-async def extract_policy_from_pdf(file: UploadFile = File(...)):
+async def extract_policy_from_pdf(
+    file: UploadFile = File(...),
+    user: AuthenticatedUser = Depends(get_current_user),
+):
     """Backend fallback endpoint to extract text and fields directly from an uploaded PDF."""
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
@@ -75,94 +145,93 @@ async def extract_policy_from_pdf(file: UploadFile = File(...)):
 
 
 @router.post("/policies")
-def create_policy(policy: PolicyCreate):
-    """Save a verified/edited policy and its normalized rules to Supabase."""
-    db = _get_db()
+def create_policy(
+    policy: PolicyCreate,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Save a verified/edited policy owned by the authenticated user."""
+    db = _get_db(user)
     try:
-        saved = db.create_policy(policy.model_dump())
-        return saved
+        return db.create_policy(policy.model_dump(), user_id=user.id)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.put("/policies/{policy_id}")
-def update_policy(policy_id: str, policy: PolicyCreate):
-    """Update an existing policy and sync its rules in Supabase."""
-    db = _get_db()
+def update_policy(
+    policy_id: str,
+    policy: PolicyCreate,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Update an existing policy owned by the authenticated user."""
+    db = _get_db(user)
     try:
-        updated = db.update_policy(policy_id, policy.model_dump())
-        return updated
+        return db.update_policy(policy_id, policy.model_dump(), user_id=user.id)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/policies")
-def list_policies():
-    db = _get_db()
-    return {"policies": db.list_policies()}
+def list_my_policies(user: AuthenticatedUser = Depends(get_current_user)):
+    db = _get_db(user)
+    return {"policies": db.list_policies(user_id=user.id)}
 
 
 @router.get("/policies/{policy_id}")
-def get_policy(policy_id: str):
-    db = _get_db()
+def get_policy(
+    policy_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    db = _get_db(user)
     policy = db.get_policy(policy_id)
     if not policy:
         raise HTTPException(status_code=404, detail="Policy not found.")
+    if policy.get("user_id") != user.id and user.role != "admin":
+        raise HTTPException(status_code=403, detail="Access denied.")
     rules = db.get_policy_rules(policy_id)
     return {"policy": policy, "rules": rules}
 
 
-@router.get("/treatments")
-def list_treatments():
-    """Return available treatments for hospitalization cost estimation."""
-    db = _get_db()
-    return {"treatments": get_treatments_with_costs(db)}
-
-
-@router.get("/treatments/{treatment_id}/costs")
-def get_treatment_costs(treatment_id: str):
-    """Return Low, Average, High illustrative Indian healthcare cost estimates."""
-    db = _get_db()
-    result = get_cost_estimates_for_treatment(db, treatment_id)
-    if not result:
-        raise HTTPException(status_code=404, detail="Treatment not found.")
-    return result
-
-
 @router.post("/verify", response_model=VerificationResponse)
-def verify_and_calculate(req: VerificationRequest):
-    """Run rule verification, step-by-step calculation, and Python Z3 formal verification."""
-    rule_results = verify_policy_rules(req.policy, req.expenses)
-    calc = calculate_insurance_claim(req.policy, req.expenses)
-    z3_res = verify_with_z3(req.policy, calc)
+def verify_and_calculate(
+    req: VerificationRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Run rule verification (with active admin global rules), calculation, and Z3 Solver."""
+    db = _get_db(user)
+    global_rules = db.list_global_rules(active_only=True) if db.is_connected else []
+    effective_policy, global_notes = apply_global_rules_to_policy(req.policy, global_rules)
+
+    rule_results = verify_policy_rules(effective_policy, req.expenses, global_rule_notes=global_notes)
+    calc = calculate_insurance_claim(effective_policy, req.expenses)
+    z3_res = verify_with_z3(effective_policy, calc)
 
     simulation_id = None
-    if req.save_simulation:
-        db = _get_db()
-        if db.is_connected:
-            try:
-                saved = db.save_simulation(
-                    {
-                        "policy_id": req.policy_id,
-                        "treatment_id": req.expenses.treatment_id,
-                        "treatment_name": req.expenses.treatment_name,
-                        "hospitalization_days": req.expenses.hospitalization_days,
-                        "room_category": req.expenses.room_category,
-                        "input_expenses": req.expenses.model_dump(),
-                        "total_expense": calc.total_expense,
-                        "eligible_expense": calc.eligible_expense,
-                        "non_eligible_expense": calc.non_eligible_expense,
-                        "estimated_insurer_payable": calc.estimated_insurer_payable,
-                        "estimated_patient_oop": calc.estimated_patient_oop,
-                        "deductions_breakdown": [s.model_dump() for s in calc.steps],
-                        "verification_results": [r.model_dump() for r in rule_results],
-                        "z3_status": z3_res.status,
-                        "z3_explanation": z3_res.explanation,
-                    }
-                )
-                simulation_id = saved.get("id")
-            except Exception:
-                simulation_id = None
+    if req.save_simulation and db.is_connected:
+        try:
+            saved = db.save_simulation(
+                {
+                    "policy_id": req.policy_id,
+                    "treatment_id": req.expenses.treatment_id,
+                    "treatment_name": req.expenses.treatment_name,
+                    "hospitalization_days": req.expenses.hospitalization_days,
+                    "room_category": req.expenses.room_category,
+                    "input_expenses": req.expenses.model_dump(),
+                    "total_expense": calc.total_expense,
+                    "eligible_expense": calc.eligible_expense,
+                    "non_eligible_expense": calc.non_eligible_expense,
+                    "estimated_insurer_payable": calc.estimated_insurer_payable,
+                    "estimated_patient_oop": calc.estimated_patient_oop,
+                    "deductions_breakdown": [s.model_dump() for s in calc.steps],
+                    "verification_results": [r.model_dump() for r in rule_results],
+                    "z3_status": z3_res.status,
+                    "z3_explanation": z3_res.explanation,
+                },
+                user_id=user.id,
+            )
+            simulation_id = saved.get("id")
+        except Exception:
+            simulation_id = None
 
     return VerificationResponse(
         simulation_id=simulation_id,
@@ -174,23 +243,32 @@ def verify_and_calculate(req: VerificationRequest):
 
 
 @router.post("/simulate", response_model=ScenarioSimulationResponse)
-def simulate_scenarios(req: ScenarioSimulationRequest):
+def simulate_scenarios(
+    req: ScenarioSimulationRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
     """Simulate Low, Average, and High hospitalization cost scenarios."""
-    db = _get_db()
+    db = _get_db(user)
+    global_rules = db.list_global_rules(active_only=True) if db.is_connected else []
+    effective_policy, _ = apply_global_rules_to_policy(req.policy, global_rules)
+    effective_req = req.model_copy(update={"policy": effective_policy})
     try:
-        return run_scenario_simulation(db, req)
+        return run_scenario_simulation(db, effective_req)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/simulations")
-def list_simulations():
-    db = _get_db()
-    return {"simulations": db.list_simulations()}
+def list_my_simulations(user: AuthenticatedUser = Depends(get_current_user)):
+    db = _get_db(user)
+    return {"simulations": db.list_simulations(user_id=user.id)}
 
 
 @router.post("/reports/pdf")
-def download_pdf_report(payload: ReportRequest):
+def download_pdf_report(
+    payload: ReportRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
     """Generate and return a downloadable PDF verification & simulation report."""
     pdf_bytes = generate_pdf_report(payload)
     return Response(
@@ -198,3 +276,164 @@ def download_pdf_report(payload: ReportRequest):
         media_type="application/pdf",
         headers={"Content-Disposition": 'attachment; filename="insurance-verification-report.pdf"'},
     )
+
+
+# ==========================================
+# Administrator Endpoints (Strictly Protected)
+# ==========================================
+
+@router.get("/admin/dashboard")
+def admin_dashboard_stats(admin: AuthenticatedUser = Depends(require_admin)):
+    db = _get_db(admin)
+    return db.admin_get_dashboard_stats()
+
+
+@router.get("/admin/users")
+def admin_list_users(
+    search: Optional[str] = Query(default=None),
+    admin: AuthenticatedUser = Depends(require_admin),
+):
+    db = _get_db(admin)
+    return {"users": db.admin_list_users(search=search)}
+
+
+@router.patch("/admin/users/{user_id}")
+def admin_update_user(
+    user_id: str,
+    payload: AdminUserUpdateRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+):
+    if user_id == admin.id and payload.is_active is False:
+        raise HTTPException(status_code=400, detail="Administrators cannot deactivate their own account.")
+    if user_id == admin.id and payload.role == "user":
+        raise HTTPException(status_code=400, detail="Administrators cannot demote themselves.")
+    db = _get_db(admin)
+    try:
+        return db.admin_update_user(user_id, payload.model_dump())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/admin/treatments")
+def admin_create_treatment(
+    payload: AdminTreatmentRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+):
+    db = _get_db(admin)
+    try:
+        return db.admin_create_treatment(payload.model_dump())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.put("/admin/treatments/{treatment_id}")
+def admin_update_treatment(
+    treatment_id: str,
+    payload: AdminTreatmentRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+):
+    db = _get_db(admin)
+    try:
+        return db.admin_update_treatment(treatment_id, payload.model_dump())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/admin/treatments/{treatment_id}")
+def admin_delete_treatment(
+    treatment_id: str,
+    admin: AuthenticatedUser = Depends(require_admin),
+):
+    db = _get_db(admin)
+    db.admin_delete_treatment(treatment_id)
+    return {"deleted": True}
+
+
+@router.post("/admin/expense-categories")
+def admin_create_expense_category(
+    payload: AdminExpenseCategoryRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+):
+    db = _get_db(admin)
+    try:
+        return db.admin_create_expense_category(payload.model_dump())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.put("/admin/costs")
+def admin_upsert_cost(
+    payload: AdminCostUpsertRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+):
+    db = _get_db(admin)
+    try:
+        return db.admin_upsert_hospital_cost(payload.model_dump())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/admin/rules")
+def admin_list_global_rules(admin: AuthenticatedUser = Depends(require_admin)):
+    db = _get_db(admin)
+    return {"rules": db.list_global_rules(active_only=False)}
+
+
+@router.post("/admin/rules")
+def admin_create_global_rule(
+    payload: AdminPolicyRuleRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+):
+    db = _get_db(admin)
+    try:
+        return db.admin_create_global_rule(payload.model_dump())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.put("/admin/rules/{rule_id}")
+def admin_update_global_rule(
+    rule_id: str,
+    payload: AdminPolicyRuleRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+):
+    db = _get_db(admin)
+    try:
+        return db.admin_update_global_rule(rule_id, payload.model_dump())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/admin/rules/{rule_id}")
+def admin_delete_global_rule(
+    rule_id: str,
+    admin: AuthenticatedUser = Depends(require_admin),
+):
+    db = _get_db(admin)
+    db.admin_delete_global_rule(rule_id)
+    return {"deleted": True}
+
+
+@router.get("/admin/verifications")
+def admin_monitor_verifications(
+    search: Optional[str] = Query(default=None),
+    z3_status: Optional[str] = Query(default=None),
+    admin: AuthenticatedUser = Depends(require_admin),
+):
+    db = _get_db(admin)
+    return db.admin_list_verifications(search=search, z3_status=z3_status)
+
+
+@router.get("/admin/policies")
+def admin_monitor_policies(admin: AuthenticatedUser = Depends(require_admin)):
+    db = _get_db(admin)
+    return {"policies": db.admin_list_all_policies()}
+
+
+@router.get("/admin/analytics")
+def admin_analytics(
+    days: int = Query(default=90, ge=7, le=365),
+    admin: AuthenticatedUser = Depends(require_admin),
+):
+    db = _get_db(admin)
+    return db.admin_get_analytics(days=days)

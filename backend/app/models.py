@@ -1,7 +1,7 @@
 """Pydantic request and response models for the Health Insurance Verification API."""
 
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class PolicyCreate(BaseModel):
@@ -173,3 +173,85 @@ class ReportRequest(BaseModel):
     expenses: ExpenseInput
     verification: VerificationResponse
     scenarios: Optional[List[ScenarioItem]] = None
+
+
+# ==========================================
+# Auth, User Profile & Admin Models
+# ==========================================
+
+class ProfileUpdateRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=100)
+
+
+class AdminUserUpdateRequest(BaseModel):
+    role: Optional[Literal["user", "admin"]] = None
+    is_active: Optional[bool] = None
+
+
+class AdminTreatmentRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    category: str = Field(..., min_length=2, max_length=80)
+    typical_stay_days: int = Field(..., ge=1, le=365)
+    typical_icu_days: int = Field(default=0, ge=0, le=365)
+    is_daycare: bool = False
+    description: Optional[str] = None
+
+    @model_validator(mode="after")
+    def check_icu_days(self):
+        if self.typical_icu_days > self.typical_stay_days:
+            raise ValueError("typical_icu_days cannot exceed typical_stay_days.")
+        return self
+
+
+class AdminCostUpsertRequest(BaseModel):
+    treatment_id: str
+    category_id: str
+    low_estimate: float = Field(..., ge=0)
+    average_estimate: float = Field(..., ge=0)
+    high_estimate: float = Field(..., ge=0)
+    notes: Optional[str] = None
+
+    @model_validator(mode="after")
+    def check_cost_order(self):
+        if self.average_estimate < self.low_estimate:
+            raise ValueError("average_estimate must be >= low_estimate.")
+        if self.high_estimate < self.average_estimate:
+            raise ValueError("high_estimate must be >= average_estimate.")
+        return self
+
+
+class AdminExpenseCategoryRequest(BaseModel):
+    code: str = Field(..., min_length=2, max_length=60, pattern=r"^[a-z0-9_]+$")
+    name: str = Field(..., min_length=2, max_length=100)
+    description: Optional[str] = None
+    display_order: int = Field(default=10, ge=0)
+
+
+class AdminPolicyRuleRequest(BaseModel):
+    rule_code: str = Field(..., min_length=2, max_length=60)
+    rule_category: Literal[
+        "room_rent",
+        "icu_limit",
+        "waiting_period",
+        "co_payment",
+        "deductible",
+        "coverage",
+        "sub_limit",
+        "exclusion",
+    ]
+    rule_name: str = Field(..., min_length=2, max_length=120)
+    rule_operator: Literal["lte", "gte", "eq", "percent", "subtract", "not_in"]
+    threshold_value: Optional[float] = Field(default=None, ge=0)
+    threshold_unit: Optional[str] = None
+    rule_params: Dict[str, Any] = Field(default_factory=dict)
+    is_active: bool = True
+    description: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_rule_bounds(self):
+        if self.rule_category == "co_payment" and self.threshold_value is not None:
+            if self.threshold_value > 100:
+                raise ValueError("Co-payment percentage cannot exceed 100%.")
+        if self.rule_category in ("room_rent", "icu_limit", "deductible") and self.threshold_value is None:
+            raise ValueError(f"{self.rule_category} rule requires a non-negative threshold_value.")
+        return self

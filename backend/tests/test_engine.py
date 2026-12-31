@@ -1,14 +1,26 @@
-"""Automated tests for extraction, rule engine, calculation, Z3 solver, and API."""
+"""Automated tests for extraction, rule engine, calculation, Z3 solver, auth, and RBAC."""
 
 from fastapi.testclient import TestClient
+from app.auth import AuthenticatedUser, get_current_user
 from app.calculator import calculate_insurance_claim
 from app.main import app
 from app.models import CalculationBreakdown, ExpenseInput, PolicyCreate
 from app.policy_extractor import extract_policy_fields
-from app.rule_engine import verify_policy_rules
+from app.rule_engine import apply_global_rules_to_policy, verify_policy_rules
 from app.z3_verifier import verify_with_z3
 
 client = TestClient(app)
+
+
+def _mock_user(role: str = "user") -> AuthenticatedUser:
+    return AuthenticatedUser(
+        id="00000000-0000-0000-0000-000000000001",
+        email=f"{role}@example.com",
+        full_name=f"Test {role.title()}",
+        role=role,
+        is_active=True,
+        access_token="",
+    )
 
 
 def _sample_policy(**overrides) -> PolicyCreate:
@@ -39,7 +51,7 @@ def _sample_expenses(**overrides) -> ExpenseInput:
         "room_category": "Single Private",
         "policy_tenure_days": 400,
         "is_pre_existing_condition": False,
-        "room_charges": 21000.0,  # 7000/day -> exceeds 5000/day by 6000
+        "room_charges": 21000.0,
         "icu_charges": 0.0,
         "surgery_charges": 40000.0,
         "medicines": 12000.0,
@@ -101,13 +113,37 @@ def test_z3_detects_unsat_on_invalid_payout():
         copayment_applied=0.0,
         sum_insured_excess=0.0,
         total_deductions=0.0,
-        estimated_insurer_payable=80000.0,  # Violates sum_insured=50000!
+        estimated_insurer_payable=80000.0,
         estimated_patient_oop=20000.0,
         steps=[],
     )
     z3_res = verify_with_z3(policy, bad_calc)
     assert z3_res.status == "UNSAT"
     assert len(z3_res.conflicting_constraints) > 0
+
+
+def test_global_rules_sync_with_policy():
+    policy = _sample_policy(room_rent_limit_per_day=None, co_payment_percent=0.0)
+    global_rules = [
+        {"rule_code": "GLOBAL_ROOM_RENT", "threshold_value": 4000.0, "is_active": True},
+        {"rule_code": "GLOBAL_CO_PAYMENT", "threshold_value": 15.0, "is_active": True},
+    ]
+    eff, notes = apply_global_rules_to_policy(policy, global_rules)
+    assert eff.room_rent_limit_per_day == 4000.0
+    assert eff.co_payment_percent == 15.0
+    assert len(notes) == 2
+
+
+def test_auth_and_rbac_enforced():
+    app.dependency_overrides.clear()
+    assert client.get("/api/policies").status_code == 401
+    assert client.get("/api/admin/dashboard").status_code == 401
+
+    app.dependency_overrides[get_current_user] = lambda: _mock_user("user")
+    assert client.get("/api/admin/dashboard").status_code == 403
+    assert client.get("/api/admin/users").status_code == 403
+    assert client.get("/api/admin/rules").status_code == 403
+    app.dependency_overrides.clear()
 
 
 def test_api_health_and_treatments_from_supabase():
@@ -117,25 +153,28 @@ def test_api_health_and_treatments_from_supabase():
 
     r_tr = client.get("/api/treatments")
     assert r_tr.status_code == 200
-    treatments = r_tr.json()["treatments"]
-    assert len(treatments) >= 8
+    assert len(r_tr.json()["treatments"]) >= 8
 
 
-def test_api_verify_and_pdf_report():
-    policy = _sample_policy().model_dump()
-    expenses = _sample_expenses().model_dump()
-    res = client.post(
-        "/api/verify",
-        json={"policy": policy, "expenses": expenses, "save_simulation": False},
-    )
-    assert res.status_code == 200
-    data = res.json()
-    assert data["z3_verification"]["status"] == "SAT"
+def test_api_verify_and_pdf_report_authenticated():
+    app.dependency_overrides[get_current_user] = lambda: _mock_user("user")
+    try:
+        policy = _sample_policy().model_dump()
+        expenses = _sample_expenses().model_dump()
+        res = client.post(
+            "/api/verify",
+            json={"policy": policy, "expenses": expenses, "save_simulation": False},
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert data["z3_verification"]["status"] == "SAT"
 
-    pdf_res = client.post(
-        "/api/reports/pdf",
-        json={"policy": policy, "expenses": expenses, "verification": data},
-    )
-    assert pdf_res.status_code == 200
-    assert pdf_res.headers["content-type"] == "application/pdf"
-    assert pdf_res.content[:4] == b"%PDF"
+        pdf_res = client.post(
+            "/api/reports/pdf",
+            json={"policy": policy, "expenses": expenses, "verification": data},
+        )
+        assert pdf_res.status_code == 200
+        assert pdf_res.headers["content-type"] == "application/pdf"
+        assert pdf_res.content[:4] == b"%PDF"
+    finally:
+        app.dependency_overrides.clear()

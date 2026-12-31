@@ -7,8 +7,10 @@ import {
   FileCheck2,
   FileText,
   LayoutDashboard,
+  LogOut,
   ShieldCheck,
   UploadCloud,
+  UserCircle2,
 } from 'lucide-react';
 
 export const NAV_ITEMS = [
@@ -20,9 +22,10 @@ export const NAV_ITEMS = [
   { id: 'verification', label: 'Policy Verification', icon: ShieldCheck },
   { id: 'simulation', label: 'Scenario Simulation', icon: BarChart3 },
   { id: 'reports', label: 'Reports', icon: FileCheck2 },
+  { id: 'account', label: 'My Account & History', icon: UserCircle2 },
 ];
 
-export default function Navbar({ activeTab, setActiveTab, backendOnline, z3Status }) {
+export default function Navbar({ activeTab, setActiveTab, backendOnline, z3Status, user, onLogout }) {
   return (
     <aside className="w-full lg:w-64 bg-slate-900 text-slate-100 flex flex-col shrink-0 lg:min-h-screen">
       <div className="p-5 border-b border-slate-800">
@@ -58,8 +61,23 @@ export default function Navbar({ activeTab, setActiveTab, backendOnline, z3Statu
         })}
       </nav>
 
-      <div className="p-4 border-t border-slate-800 text-xs space-y-2 hidden lg:block">
-        <div className="flex items-center justify-between">
+      <div className="p-4 border-t border-slate-800 text-xs space-y-2.5">
+        {user && (
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+            <div className="min-w-0">
+              <p className="font-semibold text-slate-100 truncate">{user.full_name}</p>
+              <p className="text-[11px] text-slate-400 truncate">{user.email}</p>
+            </div>
+            <button
+              onClick={onLogout}
+              title="Logout"
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white transition"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+        <div className="hidden lg:flex items-center justify-between">
           <span className="text-slate-400">FastAPI Backend</span>
           <span
             className={`inline-flex items-center gap-1 font-medium ${
@@ -70,7 +88,7 @@ export default function Navbar({ activeTab, setActiveTab, backendOnline, z3Statu
             {backendOnline ? 'Connected' : 'Checking...'}
           </span>
         </div>
-        <div className="flex items-center justify-between">
+        <div className="hidden lg:flex items-center justify-between">
           <span className="text-slate-400">Z3 Solver</span>
           <span className="inline-flex items-center gap-1 font-medium text-teal-300">
             <CheckCircle2 className="w-3.5 h-3.5" />
