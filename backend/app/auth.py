@@ -1,35 +1,64 @@
-"""Supabase JWT authentication and Role-Based Access Control (RBAC) dependencies."""
+"""Backend-managed Demo Authentication (PBKDF2 password hashing + PyJWT + RBAC)."""
 
+import hashlib
+import hmac
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Optional
+import jwt
 from fastapi import Depends, Header, HTTPException, status
 from pydantic import BaseModel
-from supabase import Client, create_client
 from .config import get_settings
+from .database import DatabaseService
+
+DEMO_ADMIN_ID = "00000000-0000-0000-0000-000000000000"
 
 
 class AuthenticatedUser(BaseModel):
-    """Verified user identity and authoritative role loaded from Supabase."""
+    """Verified user identity and authoritative role."""
 
     id: str
     email: str
     full_name: str
     role: str
     is_active: bool
-    access_token: str
 
 
-def _create_anon_client() -> Client:
+def hash_password(password: str) -> str:
+    """Hash a password using PBKDF2-HMAC-SHA256 with a random 16-byte salt."""
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return f"pbkdf2_sha256${salt}${digest.hex()}"
+
+
+def verify_password(password: str, stored_hash: Optional[str]) -> bool:
+    """Verify a plain-text password against a stored PBKDF2-HMAC-SHA256 hash."""
+    if not stored_hash or not stored_hash.startswith("pbkdf2_sha256$"):
+        return False
+    parts = stored_hash.split("$")
+    if len(parts) != 3:
+        return False
+    _, salt, expected_hex = parts
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return hmac.compare_digest(digest.hex(), expected_hex)
+
+
+def create_access_token(user_id: str, email: str, role: str) -> str:
+    """Generate a signed HS256 JWT token on the backend."""
     settings = get_settings()
-    if not settings.supabase_url or not settings.supabase_key:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Supabase credentials are not configured on the backend.",
-        )
-    return create_client(settings.supabase_url, settings.supabase_key)
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "role": role,
+        "iat": now,
+        "exp": now + timedelta(hours=settings.jwt_expire_hours),
+    }
+    return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 
 def get_current_user(authorization: Optional[str] = Header(default=None)) -> AuthenticatedUser:
-    """Verify Supabase Bearer JWT and load authoritative role from public.user_profiles."""
+    """Verify backend-issued Bearer JWT and load authoritative user/admin identity."""
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -42,39 +71,41 @@ def get_current_user(authorization: Optional[str] = Header(default=None)) -> Aut
             detail="Invalid authorization token.",
         )
 
-    client = _create_anon_client()
+    settings = get_settings()
     try:
-        user_resp = client.auth.get_user(token)
-        auth_user = getattr(user_resp, "user", None)
-    except Exception as exc:
+        payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
+    except jwt.ExpiredSignatureError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired session. Please log in again.",
+            detail="Session expired. Please log in again.",
+        ) from exc
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid session token. Please log in again.",
         ) from exc
 
-    if not auth_user:
+    sub = payload.get("sub")
+    token_email = (payload.get("email") or "").lower()
+
+    # Fixed demo administrator check (verified against backend env config, never frontend role)
+    if sub == DEMO_ADMIN_ID and token_email == settings.demo_admin_email.lower():
+        return AuthenticatedUser(
+            id=DEMO_ADMIN_ID,
+            email=settings.demo_admin_email,
+            full_name=settings.demo_admin_name,
+            role="admin",
+            is_active=True,
+        )
+
+    # Normal user (or DB-promoted admin) lookup in public.user_profiles
+    db = DatabaseService()
+    profile = db.get_user_profile(str(sub))
+    if not profile:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User session could not be verified.",
+            detail="User account not found. Please log in again.",
         )
-
-    # Authenticate PostgREST with the user's own JWT so RLS applies cleanly
-    client.postgrest.auth(token)
-    profile_res = (
-        client.table("user_profiles")
-        .select("id, full_name, email, role, is_active")
-        .eq("id", str(auth_user.id))
-        .limit(1)
-        .execute()
-    )
-
-    if not profile_res.data:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="User profile not found in database.",
-        )
-
-    profile = profile_res.data[0]
     if not profile.get("is_active", True):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -87,7 +118,6 @@ def get_current_user(authorization: Optional[str] = Header(default=None)) -> Aut
         full_name=profile["full_name"],
         role=profile["role"],
         is_active=bool(profile["is_active"]),
-        access_token=token,
     )
 
 

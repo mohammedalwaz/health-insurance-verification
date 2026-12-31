@@ -18,8 +18,7 @@ import AdminTreatmentsSection from './components/admin/AdminTreatmentsSection';
 import AdminRulesSection from './components/admin/AdminRulesSection';
 import AdminMonitoringSection from './components/admin/AdminMonitoringSection';
 import AdminAnalyticsSection from './components/admin/AdminAnalyticsSection';
-import { api } from './services/api';
-import { supabase } from './services/supabaseClient';
+import { api, clearAuthToken, getAuthToken } from './services/api';
 
 const DEFAULT_POLICY = {
   policyholder_name: '',
@@ -94,14 +93,14 @@ export default function App() {
       .catch(() => {});
   };
 
-  const syncAuthenticatedUser = async () => {
+  const syncAuthenticatedUser = async (knownUser = null) => {
     try {
-      const { data } = await supabase.auth.getSession();
-      if (!data?.session) {
+      const token = getAuthToken();
+      if (!token) {
         setCurrentUser(null);
         return;
       }
-      const me = await api.getMe();
+      const me = knownUser || (await api.getMe());
       setCurrentUser(me);
       if (me.role === 'admin') {
         setAdminTab('admin-dashboard');
@@ -109,9 +108,9 @@ export default function App() {
         setActiveTab('dashboard');
       }
     } catch (err) {
-      await supabase.auth.signOut();
+      clearAuthToken();
       setCurrentUser(null);
-      notify('error', err.message || 'Session verification failed.');
+      notify('error', err.message || 'Session expired. Please sign in again.');
     } finally {
       setAuthLoading(false);
     }
@@ -125,20 +124,10 @@ export default function App() {
 
     loadTreatments();
     syncAuthenticatedUser();
-
-    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
-      if (event === 'SIGNED_OUT') {
-        setCurrentUser(null);
-        setVerification(null);
-        setSimulationData(null);
-        setPolicyId(null);
-      }
-    });
-    return () => authListener?.subscription?.unsubscribe();
   }, []);
 
-  const handleLogout = async () => {
-    await supabase.auth.signOut();
+  const handleLogout = () => {
+    clearAuthToken();
     setCurrentUser(null);
     setVerification(null);
     setSimulationData(null);

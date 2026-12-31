@@ -179,6 +179,26 @@ class ReportRequest(BaseModel):
 # Auth, User Profile & Admin Models
 # ==========================================
 
+class RegisterRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=100)
+    email: str = Field(..., min_length=5, max_length=150)
+    password: str = Field(..., min_length=6, max_length=128)
+    confirm_password: str = Field(..., min_length=6, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_registration(self):
+        if "@" not in self.email or "." not in self.email.split("@")[-1]:
+            raise ValueError("Please enter a valid email address.")
+        if self.password != self.confirm_password:
+            raise ValueError("Passwords do not match.")
+        return self
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=150)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
 class ProfileUpdateRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=100)
 

@@ -1,9 +1,19 @@
 """FastAPI API routes for auth, user operations, verification, simulation, and admin."""
 
+import hmac
 from typing import Optional
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
-from .auth import AuthenticatedUser, get_current_user, require_admin
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from .auth import (
+    DEMO_ADMIN_ID,
+    AuthenticatedUser,
+    create_access_token,
+    get_current_user,
+    hash_password,
+    require_admin,
+    verify_password,
+)
 from .calculator import calculate_insurance_claim
+from .config import get_settings
 from .cost_estimator import get_cost_estimates_for_treatment, get_treatments_with_costs
 from .database import DatabaseService
 from .models import (
@@ -12,10 +22,12 @@ from .models import (
     AdminPolicyRuleRequest,
     AdminTreatmentRequest,
     AdminUserUpdateRequest,
+    LoginRequest,
     PolicyCreate,
     PolicyExtractionResponse,
     PolicyTextExtractRequest,
     ProfileUpdateRequest,
+    RegisterRequest,
     ReportRequest,
     ScenarioSimulationRequest,
     ScenarioSimulationResponse,
@@ -38,7 +50,7 @@ EDUCATIONAL_DISCLAIMER = (
 
 
 def _get_db(user: Optional[AuthenticatedUser] = None) -> DatabaseService:
-    return DatabaseService(access_token=user.access_token if user else None)
+    return DatabaseService()
 
 
 # ==========================================
@@ -72,6 +84,101 @@ def get_treatment_costs(treatment_id: str):
     if not result:
         raise HTTPException(status_code=404, detail="Treatment not found.")
     return result
+
+
+# ==========================================
+# Demo Authentication (Register & Login)
+# ==========================================
+
+@router.post("/auth/register", status_code=status.HTTP_201_CREATED)
+def register_demo_user(payload: RegisterRequest):
+    """Register a normal user immediately without email confirmation."""
+    settings = get_settings()
+    email_norm = payload.email.strip().lower()
+
+    if email_norm == settings.demo_admin_email.lower():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This email is reserved for the system administrator.",
+        )
+
+    db = _get_db()
+    existing = db.get_user_for_login(email_norm)
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists. Please sign in.",
+        )
+
+    pw_hash = hash_password(payload.password)
+    created = db.create_demo_user(payload.full_name, email_norm, pw_hash)
+    token = create_access_token(str(created["id"]), created["email"], "user")
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": str(created["id"]),
+            "email": created["email"],
+            "full_name": created["full_name"],
+            "role": "user",
+            "is_active": True,
+        },
+    }
+
+
+@router.post("/auth/login")
+def login_demo_user(payload: LoginRequest):
+    """Authenticate either the fixed demo administrator or a registered normal user."""
+    settings = get_settings()
+    email_norm = payload.email.strip().lower()
+
+    # 1. Fixed Demo Administrator check
+    if email_norm == settings.demo_admin_email.lower():
+        if not hmac.compare_digest(payload.password, settings.demo_admin_password):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password.",
+            )
+        token = create_access_token(DEMO_ADMIN_ID, settings.demo_admin_email, "admin")
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "user": {
+                "id": DEMO_ADMIN_ID,
+                "email": settings.demo_admin_email,
+                "full_name": settings.demo_admin_name,
+                "role": "admin",
+                "is_active": True,
+            },
+        }
+
+    # 2. Normal user (or DB-promoted admin) check
+    db = _get_db()
+    user_row = db.get_user_for_login(email_norm)
+    if not user_row or not verify_password(payload.password, user_row.get("password_hash")):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+
+    if not user_row.get("is_active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been deactivated by an administrator.",
+        )
+
+    token = create_access_token(str(user_row["id"]), user_row["email"], user_row["role"])
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": str(user_row["id"]),
+            "email": user_row["email"],
+            "full_name": user_row["full_name"],
+            "role": user_row["role"],
+            "is_active": True,
+        },
+    }
 
 
 # ==========================================

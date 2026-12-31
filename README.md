@@ -38,22 +38,22 @@ An educational decision-support web application that extracts coverage condition
 
 ---
 
-## Authentication & First Administrator Setup
+## Demonstration Authentication & Administrator Setup
 
 ### How Security Works
-- Public registration (`/register` tab) creates a Supabase Auth user and triggers `public.handle_new_user()` which **always** assigns `role = 'user'`. Public users can never self-register as administrators.
-- Every API request sends the Supabase `Bearer <access_token>` JWT. FastAPI verifies the token via `supabase.auth.get_user(token)` and reads the authoritative `role` and `is_active` status from `public.user_profiles` (never trusting frontend-supplied roles).
-- A PostgreSQL `BEFORE UPDATE` trigger (`trg_protect_user_profile_role`) blocks non-admin users from modifying their own `role` or `is_active` columns.
+- **Instant Demo User Registration (`POST /api/auth/register`):** Normal users register with Full Name, Email (e.g., `student01@gmail.com`), and Password. No email confirmation is required. Passwords are hashed with **PBKDF2-HMAC-SHA256** + random salt and stored in `public.user_profiles` with `role = 'user'`. Duplicate emails are rejected (`409 Conflict`).
+- **Backend-Issued JWTs (`POST /api/auth/login`):** FastAPI verifies credentials and issues a signed `HS256` JWT (`JWT_SECRET`). Every protected API endpoint verifies the token and loads the authoritative role on the backend—never trusting frontend-supplied roles.
+- **Role-Based Access Control:** Normal users cannot access `/api/admin/*` (`403 Forbidden`) and can only read/write their own policies, simulations, and verification records.
 
-### Creating the First Administrator (One-Time Setup)
-1. Register a normal account through the application UI (or create a user in **Supabase Dashboard → Authentication → Users**).
-2. Open **Supabase Dashboard → SQL Editor** and run:
-   ```sql
-   UPDATE public.user_profiles
-   SET role = 'admin'
-   WHERE email = 'your-admin-email@example.com';
-   ```
-3. Log in with that email and password on the welcome page — the backend will detect `role = 'admin'` and route you to the **Admin Dashboard**.
+### Fixed Demo Administrator Credentials (Configurable via `backend/.env`)
+Set these variables in `backend/.env` (sample values are provided in `.env.example`):
+```env
+JWT_SECRET=replace_with_a_strong_random_secret_key
+DEMO_ADMIN_EMAIL=admin@healthverify.demo
+DEMO_ADMIN_PASSWORD=Admin@12345
+DEMO_ADMIN_NAME=System Administrator
+```
+Log in with `admin@healthverify.demo` / `Admin@12345` on the Sign In screen to open the **6-Section Administrator Dashboard** directly.
 
 ---
 

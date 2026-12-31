@@ -13,6 +13,13 @@ class Settings(BaseSettings):
     allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     port: int = 8000
 
+    # Backend-managed JWT & Demo Admin settings
+    jwt_secret: str = "change-me-in-env-jwt-secret"
+    jwt_expire_hours: int = 24
+    demo_admin_email: str = "admin@healthverify.demo"
+    demo_admin_password: str = "Admin@12345"
+    demo_admin_name: str = "System Administrator"
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

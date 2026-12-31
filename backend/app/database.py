@@ -33,13 +33,55 @@ class DatabaseService:
         return self.client is not None
 
     # ------------------------------------------
-    # User Profile
+    # User Profile & Demo Auth Persistence
     # ------------------------------------------
     def get_user_profile(self, user_id: str) -> Optional[Dict[str, Any]]:
         if not self.client:
             return None
-        res = self.client.table("user_profiles").select("*").eq("id", user_id).limit(1).execute()
+        res = (
+            self.client.table("user_profiles")
+            .select("id, full_name, email, role, is_active, created_at, updated_at")
+            .eq("id", user_id)
+            .limit(1)
+            .execute()
+        )
         return res.data[0] if res.data else None
+
+    def get_user_for_login(self, email: str) -> Optional[Dict[str, Any]]:
+        """Fetch user including password_hash strictly for login verification."""
+        if not self.client:
+            return None
+        res = (
+            self.client.table("user_profiles")
+            .select("id, full_name, email, role, is_active, password_hash")
+            .ilike("email", email.strip().lower())
+            .limit(1)
+            .execute()
+        )
+        return res.data[0] if res.data else None
+
+    def create_demo_user(self, full_name: str, email: str, password_hash: str) -> Dict[str, Any]:
+        """Insert a new normal user account (always role='user')."""
+        if not self.client:
+            raise RuntimeError("Supabase client is not configured.")
+        res = (
+            self.client.table("user_profiles")
+            .insert(
+                {
+                    "full_name": full_name.strip(),
+                    "email": email.strip().lower(),
+                    "role": "user",
+                    "is_active": True,
+                    "password_hash": password_hash,
+                }
+            )
+            .execute()
+        )
+        if not res.data:
+            raise RuntimeError("Failed to create user account.")
+        row = res.data[0]
+        row.pop("password_hash", None)
+        return row
 
     def update_user_profile(self, user_id: str, full_name: str) -> Dict[str, Any]:
         if not self.client:

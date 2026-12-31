@@ -1,8 +1,11 @@
-"""Automated tests for extraction, rule engine, calculation, Z3 solver, auth, and RBAC."""
+"""Automated tests for demo auth, RBAC, extraction, rule engine, Z3 solver, and API."""
 
+import uuid
 from fastapi.testclient import TestClient
-from app.auth import AuthenticatedUser, get_current_user
+from app.auth import AuthenticatedUser, get_current_user, hash_password, verify_password
 from app.calculator import calculate_insurance_claim
+from app.config import get_settings
+from app.database import DatabaseService
 from app.main import app
 from app.models import CalculationBreakdown, ExpenseInput, PolicyCreate
 from app.policy_extractor import extract_policy_fields
@@ -19,7 +22,6 @@ def _mock_user(role: str = "user") -> AuthenticatedUser:
         full_name=f"Test {role.title()}",
         role=role,
         is_active=True,
-        access_token="",
     )
 
 
@@ -62,6 +64,99 @@ def _sample_expenses(**overrides) -> ExpenseInput:
     }
     base.update(overrides)
     return ExpenseInput(**base)
+
+
+def test_password_hashing_and_verification():
+    hashed = hash_password("Secret@123")
+    assert hashed.startswith("pbkdf2_sha256$")
+    assert hashed != "Secret@123"
+    assert verify_password("Secret@123", hashed) is True
+    assert verify_password("WrongPass", hashed) is False
+
+
+def test_fixed_admin_login_and_rbac():
+    settings = get_settings()
+
+    # Wrong admin password rejected
+    bad_res = client.post(
+        "/api/auth/login",
+        json={"email": settings.demo_admin_email, "password": "WrongPassword"},
+    )
+    assert bad_res.status_code == 401
+
+    # Correct admin password returns JWT & admin role
+    ok_res = client.post(
+        "/api/auth/login",
+        json={"email": settings.demo_admin_email, "password": settings.demo_admin_password},
+    )
+    assert ok_res.status_code == 200
+    body = ok_res.json()
+    assert body["user"]["role"] == "admin"
+    admin_headers = {"Authorization": f"Bearer {body['access_token']}"}
+
+    # Admin can access all 6 admin sections
+    assert client.get("/api/admin/dashboard", headers=admin_headers).status_code == 200
+    assert client.get("/api/admin/users", headers=admin_headers).status_code == 200
+    assert client.get("/api/admin/rules", headers=admin_headers).status_code == 200
+    assert client.get("/api/admin/verifications", headers=admin_headers).status_code == 200
+    assert client.get("/api/admin/policies", headers=admin_headers).status_code == 200
+    assert client.get("/api/admin/analytics", headers=admin_headers).status_code == 200
+
+
+def test_demo_user_registration_login_duplicate_and_isolation():
+    unique_email = f"student_{uuid.uuid4().hex[:8]}@gmail.com"
+    db = DatabaseService()
+    created_id = None
+    try:
+        # Register new demo user without email confirmation
+        reg = client.post(
+            "/api/auth/register",
+            json={
+                "full_name": "Demo Student",
+                "email": unique_email,
+                "password": "User@12345",
+                "confirm_password": "User@12345",
+            },
+        )
+        assert reg.status_code == 201
+        reg_data = reg.json()
+        assert reg_data["user"]["role"] == "user"
+        created_id = reg_data["user"]["id"]
+        user_headers = {"Authorization": f"Bearer {reg_data['access_token']}"}
+
+        # Duplicate email rejected
+        dup = client.post(
+            "/api/auth/register",
+            json={
+                "full_name": "Duplicate Student",
+                "email": unique_email,
+                "password": "User@12345",
+                "confirm_password": "User@12345",
+            },
+        )
+        assert dup.status_code == 409
+
+        # Immediate login works
+        login_res = client.post(
+            "/api/auth/login",
+            json={"email": unique_email, "password": "User@12345"},
+        )
+        assert login_res.status_code == 200
+        assert login_res.json()["user"]["role"] == "user"
+
+        # Normal user cannot access admin endpoints
+        assert client.get("/api/admin/dashboard", headers=user_headers).status_code == 403
+        assert client.get("/api/admin/users", headers=user_headers).status_code == 403
+        assert client.get("/api/admin/rules", headers=user_headers).status_code == 403
+
+        # Normal user can access /api/auth/me and /api/policies
+        me = client.get("/api/auth/me", headers=user_headers)
+        assert me.status_code == 200
+        assert me.json()["email"] == unique_email
+        assert client.get("/api/policies", headers=user_headers).status_code == 200
+    finally:
+        if created_id and db.client:
+            db.client.table("user_profiles").delete().eq("id", created_id).execute()
 
 
 def test_policy_extraction_marks_missing_fields_unavailable():
@@ -132,18 +227,6 @@ def test_global_rules_sync_with_policy():
     assert eff.room_rent_limit_per_day == 4000.0
     assert eff.co_payment_percent == 15.0
     assert len(notes) == 2
-
-
-def test_auth_and_rbac_enforced():
-    app.dependency_overrides.clear()
-    assert client.get("/api/policies").status_code == 401
-    assert client.get("/api/admin/dashboard").status_code == 401
-
-    app.dependency_overrides[get_current_user] = lambda: _mock_user("user")
-    assert client.get("/api/admin/dashboard").status_code == 403
-    assert client.get("/api/admin/users").status_code == 403
-    assert client.get("/api/admin/rules").status_code == 403
-    app.dependency_overrides.clear()
 
 
 def test_api_health_and_treatments_from_supabase():

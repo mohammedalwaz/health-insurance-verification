@@ -9,10 +9,10 @@ import {
   ShieldCheck,
   User,
 } from 'lucide-react';
-import { supabase } from '../services/supabaseClient';
+import { api, setAuthToken } from '../services/api';
 
 export default function WelcomeAuthPage({ onAuthSuccess }) {
-  const [mode, setMode] = useState('login'); // 'login' | 'register' | 'forgot'
+  const [mode, setMode] = useState('login'); // 'login' | 'register'
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -36,14 +36,9 @@ export default function WelcomeAuthPage({ onAuthSuccess }) {
     }
     setLoading(true);
     try {
-      const { data, error: signInErr } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
-      });
-      if (signInErr) throw signInErr;
-      if (data?.session) {
-        await onAuthSuccess();
-      }
+      const res = await api.login(email.trim(), password);
+      setAuthToken(res.access_token);
+      await onAuthSuccess(res.user);
     } catch (err) {
       setError(err.message || 'Invalid login credentials.');
     } finally {
@@ -58,8 +53,8 @@ export default function WelcomeAuthPage({ onAuthSuccess }) {
       setError('Please enter your full name (at least 2 characters).');
       return;
     }
-    if (!email.trim()) {
-      setError('Please enter a valid email address.');
+    if (!email.trim() || !email.includes('@')) {
+      setError('Please enter a valid email address (e.g., student01@gmail.com).');
       return;
     }
     if (password.length < 6) {
@@ -72,47 +67,12 @@ export default function WelcomeAuthPage({ onAuthSuccess }) {
     }
     setLoading(true);
     try {
-      const { data, error: signUpErr } = await supabase.auth.signUp({
-        email: email.trim(),
-        password,
-        options: {
-          data: { full_name: fullName.trim() },
-        },
-      });
-      if (signUpErr) throw signUpErr;
-
-      if (data?.session) {
-        setSuccess('Account created! Redirecting to your dashboard...');
-        await onAuthSuccess();
-      } else {
-        setSuccess(
-          'Registration successful! If email confirmation is enabled in Supabase, please verify your email before logging in.'
-        );
-        setMode('login');
-      }
+      const res = await api.register(fullName.trim(), email.trim(), password, confirmPassword);
+      setAuthToken(res.access_token);
+      setSuccess('Account created! Signing you in...');
+      await onAuthSuccess(res.user);
     } catch (err) {
       setError(err.message || 'Registration failed.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleForgotPassword = async (e) => {
-    e.preventDefault();
-    resetMessages();
-    if (!email.trim()) {
-      setError('Enter your registered email address.');
-      return;
-    }
-    setLoading(true);
-    try {
-      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-        redirectTo: window.location.origin,
-      });
-      if (resetErr) throw resetErr;
-      setSuccess('Password reset instructions have been sent to your email.');
-    } catch (err) {
-      setError(err.message || 'Could not send password reset email.');
     } finally {
       setLoading(false);
     }
@@ -146,7 +106,7 @@ export default function WelcomeAuthPage({ onAuthSuccess }) {
             <div className="p-4 rounded-xl bg-slate-800/60 border border-slate-700/80">
               <p className="text-xs font-semibold text-teal-300 uppercase">For Policyholders</p>
               <p className="text-sm text-slate-200 mt-1">
-                PDF.js policy extraction, Low/Avg/High simulations, Z3 verification, and PDF reports.
+                Instant demo registration (no email confirmation), PDF.js extraction, Z3 verification &amp; PDF reports.
               </p>
             </div>
             <div className="p-4 rounded-xl bg-slate-800/60 border border-slate-700/80">
@@ -219,7 +179,7 @@ export default function WelcomeAuthPage({ onAuthSuccess }) {
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
+                    placeholder="student01@gmail.com"
                     className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-teal-500 focus:outline-none"
                   />
                 </div>
@@ -248,19 +208,9 @@ export default function WelcomeAuthPage({ onAuthSuccess }) {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500">Role is detected automatically after sign-in</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('forgot');
-                    resetMessages();
-                  }}
-                  className="text-teal-700 hover:underline font-medium"
-                >
-                  Forgot password?
-                </button>
-              </div>
+              <p className="text-xs text-slate-500">
+                Role (User or Administrator) is verified securely by the backend.
+              </p>
 
               <button
                 type="submit"
@@ -298,7 +248,7 @@ export default function WelcomeAuthPage({ onAuthSuccess }) {
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
+                    placeholder="student01@gmail.com"
                     className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-teal-500 focus:outline-none"
                   />
                 </div>
@@ -342,48 +292,16 @@ export default function WelcomeAuthPage({ onAuthSuccess }) {
                 </div>
               </div>
 
+              <p className="text-xs text-slate-500">
+                No email confirmation required — your account activates immediately.
+              </p>
+
               <button
                 type="submit"
                 disabled={loading}
                 className="w-full py-2.5 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-sm font-semibold transition"
               >
                 {loading ? 'Creating account...' : 'Register Account'}
-              </button>
-            </form>
-          )}
-
-          {mode === 'forgot' && (
-            <form onSubmit={handleForgotPassword} className="space-y-4">
-              <p className="text-xs text-slate-600">
-                Enter your email address and we will send a password reset link via Supabase Auth.
-              </p>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-teal-500 focus:outline-none"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold"
-              >
-                {loading ? 'Sending...' : 'Send Reset Link'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  resetMessages();
-                }}
-                className="w-full text-xs text-teal-700 hover:underline font-medium"
-              >
-                Back to Sign In
               </button>
             </form>
           )}

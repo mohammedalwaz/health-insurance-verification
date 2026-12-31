@@ -1,15 +1,27 @@
-import { supabase } from './supabaseClient';
-
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+const TOKEN_KEY = 'hv_access_token';
 
-async function getAuthHeaders() {
-  const { data } = await supabase.auth.getSession();
-  const token = data?.session?.access_token;
+export function getAuthToken() {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setAuthToken(token) {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  }
+}
+
+export function clearAuthToken() {
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+function getAuthHeaders() {
+  const token = getAuthToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 async function request(path, options = {}) {
-  const authHeaders = await getAuthHeaders();
+  const authHeaders = getAuthHeaders();
   const res = await fetch(`${API_BASE}${path}`, {
     headers: {
       'Content-Type': 'application/json',
@@ -33,6 +45,24 @@ async function request(path, options = {}) {
 
 export const api = {
   health: () => request('/api/health'),
+
+  register: (fullName, email, password, confirmPassword) =>
+    request('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        full_name: fullName,
+        email,
+        password,
+        confirm_password: confirmPassword,
+      }),
+    }),
+
+  login: (email, password) =>
+    request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+
   getMe: () => request('/api/auth/me'),
   updateProfile: (fullName) =>
     request('/api/auth/profile', {
@@ -47,7 +77,7 @@ export const api = {
     }),
 
   extractPolicyPdfFallback: async (file) => {
-    const authHeaders = await getAuthHeaders();
+    const authHeaders = getAuthHeaders();
     const form = new FormData();
     form.append('file', file);
     const res = await fetch(`${API_BASE}/api/policies/extract-pdf`, {
@@ -94,7 +124,7 @@ export const api = {
   listSimulations: () => request('/api/simulations'),
 
   downloadPdfReport: async (payload) => {
-    const authHeaders = await getAuthHeaders();
+    const authHeaders = getAuthHeaders();
     const res = await fetch(`${API_BASE}/api/reports/pdf`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders },
