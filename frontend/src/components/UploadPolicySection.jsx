@@ -35,6 +35,8 @@ export default function UploadPolicySection({ onPolicyExtracted, notify }) {
     }
     setLoading(true);
     setFileName(file.name);
+    setRawText('');
+    setPageCount(null);
     try {
       const { text, numPages } = await extractPdfTextWithPdfJs(file);
       setPageCount(numPages);
@@ -112,7 +114,7 @@ export default function UploadPolicySection({ onPolicyExtracted, notify }) {
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            Load &amp; Extract Sample Policy
+            Load Sample Policy (Star Health)
           </button>
         </div>
       </div>

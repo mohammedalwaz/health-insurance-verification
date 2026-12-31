@@ -35,12 +35,15 @@ class PolicyTextExtractRequest(BaseModel):
 
 
 class PolicyExtractionResponse(BaseModel):
-    """Structured extraction result with confidence/availability markers."""
+    """Structured extraction result with confidence/availability markers and source evidence."""
 
     extracted: Dict[str, Any]
     unavailable_fields: List[str]
     confidence_notes: Dict[str, str]
+    field_sources: Dict[str, Any] = Field(default_factory=dict)
+    conflicts: Dict[str, str] = Field(default_factory=dict)
     text_length: int
+    num_pages: int = 1
 
 
 class ExpenseInput(BaseModel):

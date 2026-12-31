@@ -215,12 +215,14 @@ def extract_policy_from_text(
     payload: PolicyTextExtractRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Extract policy fields from text (extracted in browser via PDF.js)."""
-    extracted, unavailable, notes = extract_policy_fields(payload.raw_text)
+    """Extract policy fields from text (extracted in browser via PDF.js or pasted manually)."""
+    extracted, unavailable, notes, sources, conflicts = extract_policy_fields(payload.raw_text)
     return PolicyExtractionResponse(
         extracted=extracted,
         unavailable_fields=unavailable,
         confidence_notes=notes,
+        field_sources=sources,
+        conflicts=conflicts,
         text_length=len(payload.raw_text),
     )
 
@@ -236,18 +238,24 @@ async def extract_policy_from_pdf(
     pdf_bytes = await file.read()
     if not pdf_bytes:
         raise HTTPException(status_code=400, detail="Uploaded PDF is empty.")
-    raw_text = extract_text_from_pdf_bytes(pdf_bytes)
-    if len(raw_text) < 10:
+    raw_text, num_pages, likely_scanned = extract_text_from_pdf_bytes(pdf_bytes)
+    if likely_scanned or len(raw_text) < 10:
         raise HTTPException(
             status_code=422,
-            detail="Could not extract readable text from this PDF (it may be a scanned image).",
+            detail=(
+                "This PDF appears to be a scanned image with no selectable text. "
+                "Please run OCR on the PDF or paste the policy text into the text box below."
+            ),
         )
-    extracted, unavailable, notes = extract_policy_fields(raw_text)
+    extracted, unavailable, notes, sources, conflicts = extract_policy_fields(raw_text)
     return PolicyExtractionResponse(
         extracted=extracted,
         unavailable_fields=unavailable,
         confidence_notes=notes,
+        field_sources=sources,
+        conflicts=conflicts,
         text_length=len(raw_text),
+        num_pages=num_pages,
     )
 
 

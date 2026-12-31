@@ -20,23 +20,23 @@ import AdminMonitoringSection from './components/admin/AdminMonitoringSection';
 import AdminAnalyticsSection from './components/admin/AdminAnalyticsSection';
 import { api, clearAuthToken, getAuthToken } from './services/api';
 
-const DEFAULT_POLICY = {
+const EMPTY_POLICY = {
   policyholder_name: '',
-  policy_name: 'Family Health Optima',
-  insurer_name: 'Star Health',
+  policy_name: '',
+  insurer_name: '',
   policy_number: '',
-  sum_insured: 500000,
-  room_rent_limit_per_day: 5000,
+  sum_insured: '',
+  room_rent_limit_per_day: null,
   room_rent_limit_percent: null,
-  icu_limit_per_day: 10000,
-  waiting_period_days: 30,
-  ped_waiting_period_months: 24,
-  co_payment_percent: 10,
-  deductible_amount: 5000,
-  pre_hospitalization_days: 60,
-  post_hospitalization_days: 90,
-  exclusions: ['Cosmetic / Aesthetic Surgery', 'Dental Treatment (Non-Accidental)'],
-  sub_limits: { Cataract: 40000 },
+  icu_limit_per_day: null,
+  waiting_period_days: '',
+  ped_waiting_period_months: '',
+  co_payment_percent: '',
+  deductible_amount: '',
+  pre_hospitalization_days: '',
+  post_hospitalization_days: '',
+  exclusions: [],
+  sub_limits: {},
 };
 
 const DEFAULT_EXPENSES = {
@@ -63,10 +63,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [adminTab, setAdminTab] = useState('admin-dashboard');
   const [backendOnline, setBackendOnline] = useState(false);
-  const [policy, setPolicy] = useState(DEFAULT_POLICY);
+  const [policy, setPolicy] = useState(EMPTY_POLICY);
   const [policyId, setPolicyId] = useState(null);
   const [unavailableFields, setUnavailableFields] = useState([]);
   const [confidenceNotes, setConfidenceNotes] = useState({});
+  const [fieldSources, setFieldSources] = useState({});
+  const [conflicts, setConflicts] = useState({});
   const [treatments, setTreatments] = useState([]);
   const [selectedTreatmentId, setSelectedTreatmentId] = useState('');
   const [expenses, setExpenses] = useState(DEFAULT_EXPENSES);
@@ -137,30 +139,33 @@ export default function App() {
 
   const handlePolicyExtracted = (result, filename) => {
     const ext = result.extracted || {};
-    setPolicy((prev) => ({
-      ...prev,
+    // Completely replace previous policy state so old values never leak into new uploads
+    setPolicy({
       policyholder_name: ext.policyholder_name ?? '',
-      policy_name: ext.policy_name ?? prev.policy_name,
-      insurer_name: ext.insurer_name ?? prev.insurer_name,
+      policy_name: ext.policy_name ?? '',
+      insurer_name: ext.insurer_name ?? '',
       policy_number: ext.policy_number ?? '',
       sum_insured: ext.sum_insured ?? '',
       room_rent_limit_per_day: ext.room_rent_limit_per_day ?? null,
       room_rent_limit_percent: ext.room_rent_limit_percent ?? null,
       icu_limit_per_day: ext.icu_limit_per_day ?? null,
-      waiting_period_days: ext.waiting_period_days ?? 30,
-      ped_waiting_period_months: ext.ped_waiting_period_months ?? 24,
-      co_payment_percent: ext.co_payment_percent ?? 0,
-      deductible_amount: ext.deductible_amount ?? 0,
-      pre_hospitalization_days: ext.pre_hospitalization_days ?? 30,
-      post_hospitalization_days: ext.post_hospitalization_days ?? 60,
+      waiting_period_days: ext.waiting_period_days ?? '',
+      ped_waiting_period_months: ext.ped_waiting_period_months ?? '',
+      co_payment_percent: ext.co_payment_percent ?? '',
+      deductible_amount: ext.deductible_amount ?? '',
+      pre_hospitalization_days: ext.pre_hospitalization_days ?? '',
+      post_hospitalization_days: ext.post_hospitalization_days ?? '',
       exclusions: ext.exclusions ?? [],
       sub_limits: ext.sub_limits ?? {},
       raw_extracted_fields: ext,
       source_filename: filename,
-    }));
+    });
     setUnavailableFields(result.unavailable_fields || []);
     setConfidenceNotes(result.confidence_notes || {});
+    setFieldSources(result.field_sources || {});
+    setConflicts(result.conflicts || {});
     setPolicyId(null);
+    setVerification(null);
     setActiveTab('policy');
   };
 
@@ -315,6 +320,8 @@ export default function App() {
             setPolicy={setPolicy}
             unavailableFields={unavailableFields}
             confidenceNotes={confidenceNotes}
+            fieldSources={fieldSources}
+            conflicts={conflicts}
             policyId={policyId}
             setPolicyId={setPolicyId}
             notify={notify}

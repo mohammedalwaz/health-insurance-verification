@@ -7,6 +7,8 @@ export default function PolicyDetailsSection({
   setPolicy,
   unavailableFields,
   confidenceNotes,
+  fieldSources = {},
+  conflicts = {},
   policyId,
   setPolicyId,
   notify,
@@ -78,12 +80,31 @@ export default function PolicyDetailsSection({
     setNewSubLimit('');
   };
 
-  const fieldBadge = (field) =>
-    isUnavailable(field) ? (
-      <span className="ml-2 inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
-        <AlertCircle className="w-3 h-3" /> Unavailable — Enter Manually
-      </span>
-    ) : null;
+  const fieldBadge = (field) => {
+    if (conflicts?.[field]) {
+      return (
+        <span className="ml-2 inline-flex items-center gap-1 text-[11px] font-medium text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded">
+          <AlertCircle className="w-3 h-3" /> Conflict — Review ({conflicts[field]})
+        </span>
+      );
+    }
+    if (isUnavailable(field)) {
+      return (
+        <span className="ml-2 inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
+          <AlertCircle className="w-3 h-3" /> Unavailable — Enter Manually
+        </span>
+      );
+    }
+    const src = fieldSources?.[field];
+    if (src?.status === 'direct' || src?.status === 'inferred') {
+      return (
+        <span className="ml-2 inline-flex items-center gap-1 text-[11px] font-medium text-teal-800 bg-teal-50 px-1.5 py-0.5 rounded">
+          {src.status === 'direct' ? 'Extracted' : 'Inferred'} (Page {src.page || 1})
+        </span>
+      );
+    }
+    return null;
+  };
 
   return (
     <form onSubmit={handleSaveToSupabase} className="space-y-6">

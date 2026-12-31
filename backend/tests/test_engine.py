@@ -167,13 +167,93 @@ def test_policy_extraction_marks_missing_fields_unavailable():
     Initial Waiting Period: 30 days
     Co-payment: 10%
     """
-    extracted, unavailable, _ = extract_policy_fields(sample_text)
-    assert extracted["insurer_name"] == "Star Health"
+    extracted, unavailable, _, _, _ = extract_policy_fields(sample_text)
+    assert extracted["insurer_name"] == "Star Health and Allied Insurance"
+    assert extracted["policy_name"] == "Family Health Optima"
     assert extracted["sum_insured"] == 500000.0
     assert extracted["waiting_period_days"] == 30
     assert extracted["co_payment_percent"] == 10.0
     assert extracted["deductible_amount"] is None
     assert "deductible_amount" in unavailable
+
+
+def test_multi_insurer_identification_never_defaults_to_star_health():
+    hdfc_text = """--- Page 1 ---
+    HDFC ERGO General Insurance Company Limited
+    Policy Name: Optima Restore
+    Policyholder Name: Priya Nair
+    Sum Insured: Rs. 10,00,000
+    Room Rent: At Actuals (No Capping)
+    Initial Waiting Period: 30 days
+    Pre-Existing Disease Waiting Period: 36 months
+    Co-payment: 0%
+    --- Page 2 ---
+    Exclusions: Cosmetic surgery, dental treatment.
+    Cataract sub-limit: Rs. 40,000 per eye.
+    """
+    ext_hdfc, unavail_hdfc, _, sources_hdfc, _ = extract_policy_fields(hdfc_text)
+    assert ext_hdfc["insurer_name"] == "HDFC ERGO General Insurance"
+    assert ext_hdfc["policy_name"] == "Optima Restore"
+    assert ext_hdfc["sum_insured"] == 1000000.0
+    assert ext_hdfc["ped_waiting_period_months"] == 36
+    assert ext_hdfc["co_payment_percent"] == 0.0
+    assert "room_rent_limit_per_day" not in unavail_hdfc
+    assert ext_hdfc["sub_limits"].get("Cataract") == 40000.0
+    assert sources_hdfc["insurer_name"]["page"] == 1
+
+    niva_text = """--- Page 1 ---
+    Niva Bupa Health Insurance
+    Plan Name: ReAssure 2.0
+    Sum Insured: 15 Lakhs
+    Waiting Period: 30 days
+    PED Waiting Period: 2 years
+    Co-payment: 20%
+    Deductible: Rs. 25,000
+    """
+    ext_niva, _, _, _, _ = extract_policy_fields(niva_text)
+    assert ext_niva["insurer_name"] == "Niva Bupa Health Insurance"
+    assert ext_niva["policy_name"] == "ReAssure 2.0"
+    assert ext_niva["sum_insured"] == 1500000.0
+    assert ext_niva["ped_waiting_period_months"] == 24
+    assert ext_niva["co_payment_percent"] == 20.0
+    assert ext_niva["deductible_amount"] == 25000.0
+
+    unknown_text = "Generic document with no company name and no sum insured."
+    ext_unk, unavail_unk, _, _, _ = extract_policy_fields(unknown_text)
+    assert ext_unk["insurer_name"] is None
+    assert "insurer_name" in unavail_unk
+    assert "sum_insured" in unavail_unk
+
+
+def test_real_pdf_upload_extraction_endpoint():
+    from io import BytesIO
+    from reportlab.pdfgen import canvas
+
+    buf = BytesIO()
+    c = canvas.Canvas(buf)
+    c.drawString(72, 750, "ICICI Lombard General Insurance")
+    c.drawString(72, 730, "Policy Name: Elevate Health Plan")
+    c.drawString(72, 710, "Sum Insured: Rs. 7,50,000")
+    c.drawString(72, 690, "Room Rent Limit: Rs. 7,500 per day")
+    c.drawString(72, 670, "Co-payment: 10%")
+    c.showPage()
+    c.save()
+
+    app.dependency_overrides[get_current_user] = lambda: _mock_user("user")
+    try:
+        res = client.post(
+            "/api/policies/extract-pdf",
+            files={"file": ("icici_elevate.pdf", buf.getvalue(), "application/pdf")},
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert data["extracted"]["insurer_name"] == "ICICI Lombard General Insurance"
+        assert data["extracted"]["policy_name"] == "Elevate Health Plan"
+        assert data["extracted"]["sum_insured"] == 750000.0
+        assert data["extracted"]["room_rent_limit_per_day"] == 7500.0
+        assert data["extracted"]["co_payment_percent"] == 10.0
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_calculation_and_z3_sat():
