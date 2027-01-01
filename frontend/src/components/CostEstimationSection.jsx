@@ -13,15 +13,20 @@ export default function CostEstimationSection({
 }) {
   const [costData, setCostData] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [selectedTier, setSelectedTier] = useState(null);
 
   useEffect(() => {
     if (!selectedTreatmentId) return;
+    let current = true;
+    setCostData(null);
+    setSelectedTier(null);
     setLoading(true);
     api
       .getTreatmentCosts(selectedTreatmentId)
-      .then((data) => setCostData(data))
-      .catch((err) => notify('error', err.message || 'Failed to load cost estimates'))
-      .finally(() => setLoading(false));
+      .then((data) => { if (current) setCostData(data); })
+      .catch((err) => { if (current) notify('error', err.message || 'Failed to load cost estimates'); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
   }, [selectedTreatmentId]);
 
   const applyTier = (tierKey) => {
@@ -31,7 +36,10 @@ export default function CostEstimationSection({
       byCode[c.category_code] = c[tierKey];
     });
     const t = costData.treatment;
-    onApplyEstimate({
+      const additional = Object.fromEntries(Object.entries(byCode).filter(([code]) =>
+        !['room_charges', 'icu_charges', 'doctor_consultation', 'surgery', 'medicines',
+          'diagnostic_tests', 'nursing_charges', 'other_expenses'].includes(code)));
+      onApplyEstimate({
       treatment_name: t.name,
       treatment_id: t.id,
       hospitalization_days: t.typical_stay_days || 3,
@@ -44,6 +52,7 @@ export default function CostEstimationSection({
       tests: byCode.diagnostic_tests || 0,
       nursing_charges: byCode.nursing_charges || 0,
       other_expenses: byCode.other_expenses || 0,
+      additional_expenses: additional,
     });
   };
 
@@ -80,21 +89,21 @@ export default function CostEstimationSection({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => applyTier('low_estimate')}
+                onClick={() => setSelectedTier('low')}
                 className="px-3 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold"
               >
                 Use Low Estimate
               </button>
               <button
                 type="button"
-                onClick={() => applyTier('average_estimate')}
+                onClick={() => setSelectedTier('average')}
                 className="px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold inline-flex items-center gap-1"
               >
                 Use Average Estimate <ArrowRight className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
-                onClick={() => applyTier('high_estimate')}
+                onClick={() => setSelectedTier('high')}
                 className="px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-xs font-semibold"
               >
                 Use High Estimate
@@ -103,6 +112,17 @@ export default function CostEstimationSection({
           )}
         </div>
 
+        {costData && selectedTier && (
+          <div className="mb-4 rounded-lg bg-teal-50 p-4 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm font-semibold text-teal-900">
+              Selected {selectedTier} estimate · {fmt(costData.totals[selectedTier])}
+            </p>
+            <button type="button" onClick={() => applyTier(selectedTier + '_estimate')}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm text-white">
+              Transfer to Manual Expenses
+            </button>
+          </div>
+        )}
         {loading && <p className="text-sm text-slate-500 py-8 text-center">Loading Supabase cost data...</p>}
 
         {!loading && costData && (

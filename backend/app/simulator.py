@@ -12,6 +12,7 @@ from .models import (
 )
 from .rule_engine import verify_policy_rules
 from .z3_verifier import verify_with_z3
+from .policy_insights import policy_risk_points
 
 
 def run_scenario_simulation(
@@ -52,7 +53,11 @@ def run_scenario_simulation(
             doctor_fees=by_cat.get("doctor_consultation", 0.0),
             nursing_charges=by_cat.get("nursing_charges", 0.0),
             other_expenses=by_cat.get("other_expenses", 0.0),
+            additional_expenses={code: value for code, value in by_cat.items() if code not in {
+                "room_charges", "icu_charges", "surgery", "medicines", "diagnostic_tests",
+                "doctor_consultation", "nursing_charges", "other_expenses"}},
         )
+        req.policy.require_calculable(exp_input)
         rules = verify_policy_rules(req.policy, exp_input)
         calc = calculate_insurance_claim(req.policy, exp_input)
         z3_res = verify_with_z3(req.policy, calc)
@@ -68,6 +73,7 @@ def run_scenario_simulation(
                 z3_status=z3_res.status,
                 expenses_by_category=by_cat,
                 rule_results=rules,
+                calculation=calc,
             )
         )
 
@@ -76,4 +82,5 @@ def run_scenario_simulation(
         is_illustrative=True,
         disclaimer=ILLUSTRATIVE_DISCLAIMER,
         scenarios=scenarios,
+        risk_points=policy_risk_points(req.policy),
     )

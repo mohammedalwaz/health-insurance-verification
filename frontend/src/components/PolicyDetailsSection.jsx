@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AlertCircle, Check, Plus, Save, Trash2 } from 'lucide-react';
 import { api } from '../services/api';
+import PolicyValueChoices from './PolicyValueChoices';
 
 export default function PolicyDetailsSection({
   policy,
@@ -18,9 +19,13 @@ export default function PolicyDetailsSection({
   const [newExclusion, setNewExclusion] = useState('');
   const [newSubName, setNewSubName] = useState('');
   const [newSubLimit, setNewSubLimit] = useState('');
+  const [diseaseName, setDiseaseName] = useState('');
+  const [diseaseMonths, setDiseaseMonths] = useState('');
 
   const updateField = (field, value) => {
-    setPolicy((prev) => ({ ...prev, [field]: value }));
+    setPolicy((prev) => ({ ...prev, [field]: value,
+      field_sources: { ...prev.field_sources, [field]: { status: 'Manually Entered' } },
+    }));
   };
 
   const isUnavailable = (field) => unavailableFields.includes(field) && (policy[field] === null || policy[field] === '' || policy[field] === undefined);
@@ -48,16 +53,13 @@ export default function PolicyDetailsSection({
           policy.icu_limit_per_day === '' || policy.icu_limit_per_day === null
             ? null
             : Number(policy.icu_limit_per_day),
-        waiting_period_days: Number(policy.waiting_period_days || 0),
-        ped_waiting_period_months: Number(policy.ped_waiting_period_months || 0),
-        co_payment_percent: Number(policy.co_payment_percent || 0),
-        deductible_amount: Number(policy.deductible_amount || 0),
-        pre_hospitalization_days: Number(policy.pre_hospitalization_days || 0),
-        post_hospitalization_days: Number(policy.post_hospitalization_days || 0),
+        ...Object.fromEntries(['waiting_period_days', 'ped_waiting_period_months', 'co_payment_percent',
+          'deductible_amount', 'pre_hospitalization_days', 'post_hospitalization_days'].map((key) =>
+          [key, policy[key] === '' || policy[key] == null ? null : Number(policy[key])])),
       };
       const saved = policyId
         ? await api.updatePolicy(policyId, payload)
-        : await api.createPolicy(payload);
+        : await api.savePolicy(payload);
       setPolicyId(saved.id);
       notify('success', 'Policy & normalized rules saved to Supabase.');
     } catch (err) {
@@ -95,11 +97,11 @@ export default function PolicyDetailsSection({
         </span>
       );
     }
-    const src = fieldSources?.[field];
-    if (src?.status === 'direct' || src?.status === 'inferred') {
+    const src = policy.field_sources?.[field] || fieldSources?.[field];
+    if (['direct', 'inferred', 'Extracted from Policy', 'Manually Entered', 'Average Estimated'].includes(src?.status)) {
       return (
         <span className="ml-2 inline-flex items-center gap-1 text-[11px] font-medium text-teal-800 bg-teal-50 px-1.5 py-0.5 rounded">
-          {src.status === 'direct' ? 'Extracted' : 'Inferred'} (Page {src.page || 1})
+          {src.status === 'direct' ? 'Extracted' : src.status}{src.page ? ' · Page ' + src.page : ''}
         </span>
       );
     }
@@ -216,8 +218,8 @@ export default function PolicyDetailsSection({
             <input
               type="number"
               min="0"
-              value={policy.waiting_period_days ?? 0}
-              onChange={(e) => updateField('waiting_period_days', Number(e.target.value))}
+              value={policy.waiting_period_days ?? ''}
+              onChange={(e) => updateField('waiting_period_days', e.target.value === '' ? null : Number(e.target.value))}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:outline-none"
             />
           </div>
@@ -229,8 +231,8 @@ export default function PolicyDetailsSection({
             <input
               type="number"
               min="0"
-              value={policy.ped_waiting_period_months ?? 0}
-              onChange={(e) => updateField('ped_waiting_period_months', Number(e.target.value))}
+              value={policy.ped_waiting_period_months ?? ''}
+              onChange={(e) => updateField('ped_waiting_period_months', e.target.value === '' ? null : Number(e.target.value))}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:outline-none"
             />
           </div>
@@ -244,8 +246,8 @@ export default function PolicyDetailsSection({
               min="0"
               max="100"
               step="0.5"
-              value={policy.co_payment_percent ?? 0}
-              onChange={(e) => updateField('co_payment_percent', Number(e.target.value))}
+              value={policy.co_payment_percent ?? ''}
+              onChange={(e) => updateField('co_payment_percent', e.target.value === '' ? null : Number(e.target.value))}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:outline-none"
             />
           </div>
@@ -257,8 +259,8 @@ export default function PolicyDetailsSection({
             <input
               type="number"
               min="0"
-              value={policy.deductible_amount ?? 0}
-              onChange={(e) => updateField('deductible_amount', Number(e.target.value))}
+              value={policy.deductible_amount ?? ''}
+              onChange={(e) => updateField('deductible_amount', e.target.value === '' ? null : Number(e.target.value))}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:outline-none"
             />
           </div>
@@ -360,6 +362,30 @@ export default function PolicyDetailsSection({
           </div>
         </div>
 
+        <div className="mt-5 space-y-2">
+          <h3 className="text-sm font-semibold">Disease-specific waiting periods</h3>
+          <div className="flex flex-wrap gap-2">
+            <input value={diseaseName} onChange={(e) => setDiseaseName(e.target.value)}
+              placeholder="Condition name" className="rounded border px-2 py-1" />
+            <input type="number" min="0" value={diseaseMonths} onChange={(e) => setDiseaseMonths(e.target.value)}
+              placeholder="Months" className="w-24 rounded border px-2 py-1" />
+            <button type="button" className="rounded bg-slate-800 px-3 text-white"
+              onClick={() => {
+                if (!diseaseName.trim() || diseaseMonths === '' || Number(diseaseMonths) < 0) return;
+                updateField('disease_waiting_periods', { ...policy.disease_waiting_periods,
+                  [diseaseName.trim()]: Number(diseaseMonths) });
+                setDiseaseName(''); setDiseaseMonths('');
+              }}>Add</button>
+          </div>
+          {Object.entries(policy.disease_waiting_periods || {}).map(([name, months]) => (
+            <p key={name} className="text-sm">{name} · {months} months
+              <button type="button" className="ml-3 text-rose-700 underline" onClick={() => {
+                const next = { ...policy.disease_waiting_periods }; delete next[name];
+                updateField('disease_waiting_periods', next);
+              }}>Remove</button>
+            </p>
+          ))}
+        </div>
         {Object.keys(confidenceNotes || {}).length > 0 && (
           <div className="mt-5 p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
             <strong>Extraction Notes:</strong>{' '}
@@ -370,6 +396,9 @@ export default function PolicyDetailsSection({
           </div>
         )}
 
+        <div className="mt-6">
+          <PolicyValueChoices policy={policy} setPolicy={setPolicy} />
+        </div>
         <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
           <button
             type="submit"

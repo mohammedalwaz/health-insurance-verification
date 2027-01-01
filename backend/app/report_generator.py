@@ -5,13 +5,16 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from xml.sax.saxutils import escape
 from .models import ReportRequest
+from .policy_insights import policy_risk_points
 
 
 def generate_pdf_report(payload: ReportRequest) -> bytes:
     """Build a structured PDF report and return raw PDF bytes."""
     buffer = BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=A4, title="Health Insurance Verification Report")
+    doc = SimpleDocTemplate(buffer, pagesize=A4, title="Health Insurance Verification Report",
+                            leftMargin=40, rightMargin=40, topMargin=42, bottomMargin=42)
     styles = getSampleStyleSheet()
     elements = []
 
@@ -39,7 +42,8 @@ def generate_pdf_report(payload: ReportRequest) -> bytes:
             "ICU Limit/Day",
             f"INR {p.icu_limit_per_day:,.2f}" if p.icu_limit_per_day is not None else "Not Specified",
         ],
-        ["Co-payment", f"{p.co_payment_percent}%", "Deductible", f"INR {p.deductible_amount:,.2f}"],
+            ["Co-payment", f"{p.co_payment_percent}%" if p.co_payment_percent is not None else "Not available",
+             "Deductible", f"INR {p.deductible_amount:,.2f}" if p.deductible_amount is not None else "Not available"],
     ]
     t_policy = Table(policy_rows, colWidths=[95, 160, 95, 160])
     t_policy.setStyle(
@@ -54,6 +58,30 @@ def generate_pdf_report(payload: ReportRequest) -> bytes:
     )
     elements.append(t_policy)
     elements.append(Spacer(1, 12))
+    elements.append(Paragraph("Policy terms and sources", styles["Heading3"]))
+    for key in ("sum_insured", "room_rent_limit_per_day", "room_rent_limit_percent",
+                "icu_limit_per_day", "waiting_period_days", "ped_waiting_period_months",
+                "co_payment_percent", "deductible_amount", "pre_hospitalization_days",
+                "post_hospitalization_days", "exclusions", "sub_limits"):
+        source = p.field_sources.get(key, {})
+        value = getattr(p, key)
+        label = "Unlimited" if source.get("value_mode") == "unlimited" else (
+            "Not available" if value is None else str(value))
+        detail = f"{key.replace('_', ' ')}: {label} · {source.get('status', 'Requires Verification')}"
+        if source.get("page"):
+            detail += f" · Page {source['page']}"
+        if source.get("evidence"):
+            detail += f" · {source['evidence']}"
+        elements.append(Paragraph(escape(detail), styles["Normal"]))
+    elements.append(Paragraph("Policy Risk Points", styles["Heading3"]))
+    for point in policy_risk_points(p):
+        detail = " | ".join(str(point[k]) for k in (
+            "title", "severity", "source_status", "explanation", "why_it_matters",
+            "what_to_avoid", "recommended_action"))
+        if point.get("page"):
+            detail += f" · Page {point['page']}"
+        elements.append(Paragraph(escape(detail), styles["Normal"]))
+        elements.append(Spacer(1, 5))
 
     # 2. Hospitalization & Expense Breakdown
     e = payload.expenses
@@ -77,6 +105,8 @@ def generate_pdf_report(payload: ReportRequest) -> bytes:
         )
     )
     elements.append(t_exp)
+    for name, amount in e.additional_expenses.items():
+        elements.append(Paragraph(escape(f"{name}: INR {amount:,.2f}"), styles["Normal"]))
     elements.append(Spacer(1, 12))
 
     # 3. Insurance Calculation Summary
@@ -104,6 +134,12 @@ def generate_pdf_report(payload: ReportRequest) -> bytes:
         )
     )
     elements.append(t_calc)
+    elements.append(Paragraph("Individual calculation steps", styles["Heading3"]))
+    for step in c.steps:
+        elements.append(Paragraph(escape(
+            f"{step.title} · INR {step.amount_before:,.2f} − INR {step.deduction:,.2f} "
+            f"= INR {step.amount_after:,.2f}. {step.description} · {step.source_status}"), styles["Normal"]))
+        elements.append(Spacer(1, 4))
     elements.append(Spacer(1, 12))
 
     # 4. Policy Verification Rules

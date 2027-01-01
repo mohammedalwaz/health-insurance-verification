@@ -59,31 +59,84 @@ Log in with `admin@healthverify.demo` / `Admin@12345` on the Sign In screen to o
 
 ## Local Setup
 
-### 1. Backend
-```bash
-cd backend
+Run these PowerShell commands from the repository root. Python 3.14 and Node 22
+were used for the local build checks. Install the dependencies once:
+
+```powershell
 py -m venv .venv
-.\.venv\Scripts\activate
-pip install -r requirements.txt
-# Configure backend/.env using ../.env.example
-uvicorn app.main:app --reload --port 8000
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+npm --prefix frontend ci
 ```
 
-### 2. Frontend
-```bash
-cd frontend
-npm install
-# Configure frontend/.env with VITE_API_BASE_URL, VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY
-npm run dev
+Copy the example to the backend directory and fill in your existing Supabase
+project URL and backend key. Keep the resulting file local.
+
+```powershell
+Copy-Item .env.example backend/.env
 ```
 
-### 3. Run Backend Tests
-```bash
-cd backend
-.\.venv\Scripts\python.exe -m pytest -v
+Create `frontend/.env.local` with the API address:
+
+```env
+VITE_API_BASE_URL=http://127.0.0.1:8000
 ```
 
----
+Start the backend in terminal 1:
+
+```powershell
+Set-Location backend
+..\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+```
+
+Start the frontend in terminal 2, from the repository root:
+
+```powershell
+npm --prefix frontend run dev
+```
+
+Open http://localhost:5173 . The API health endpoint is
+http://localhost:8000/api/health and API documentation is at
+http://localhost:8000/docs . A disconnected Supabase configuration leaves
+database-backed features unavailable.
+
+### Offline checks
+
+From the repository root:
+
+```powershell
+Set-Location backend
+$env:SUPABASE_URL = ""
+$env:SUPABASE_KEY = ""
+..\.venv\Scripts\python.exe -m pytest tests/test_policy_workflow.py -q
+Set-Location ..
+node --test frontend/tests/formatApiError.test.js
+npm --prefix frontend run build
+```
+
+### Policy values and simulations
+
+Review extracted clauses before calculating. Unknown numeric terms remain
+unavailable until supplied, and room/ICU limits can be explicitly marked
+unlimited. The optional illustrative values are fixed demonstration assumptions
+without a statistical source. They are labelled Average Estimated and remain
+separate from verified policy terms. The calculation uses the active policy;
+global baselines require explicit opt-in through the API.
+
+Selecting a cost tier stays on Cost Estimation. Use Transfer to Manual Expenses
+to copy the selected breakdown. Editing inputs clears prior results.
+
+The local `supabase/schema.sql` is a reference for the existing live table
+structure. It has not been applied to the live project.
+
+The existing database has non-null numeric policy columns. Unknown values are
+encoded with an explicit `unknown_fields` list in the existing JSON metadata
+and a storage placeholder in those columns. The API restores them as null.
+Consumers reading the table directly must consult this metadata. Estimated
+values retain their source labels and are excluded from normalized policy rules.
+
+Extraction is pattern-based. Review ambiguous clauses and disease names before
+using the result. Disease waiting periods currently match the recorded
+condition name exactly, ignoring case and surrounding whitespace.
 
 ## Render Deployment
 

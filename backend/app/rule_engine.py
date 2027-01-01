@@ -1,6 +1,7 @@
 """Rule-based policy verification engine (kept separate from calculation logic)."""
 
 from typing import Any, Dict, List, Optional, Tuple
+import re
 from .models import ExpenseInput, PolicyCreate, RuleCheckResult
 
 
@@ -36,22 +37,22 @@ def apply_global_rules_to_policy(
                 notes.append(f"Applied Admin Global Rule: ICU Limit INR {float(val):,.0f}/day.")
 
         elif code == "GLOBAL_INITIAL_WAIT" and val is not None:
-            if updated.waiting_period_days < int(float(val)):
+            if updated.waiting_period_days is None or updated.waiting_period_days < int(float(val)):
                 updated.waiting_period_days = int(float(val))
                 notes.append(f"Applied Admin Global Rule: Initial Waiting Period {int(float(val))} days.")
 
         elif code == "GLOBAL_PED_WAIT" and val is not None:
-            if updated.ped_waiting_period_months < int(float(val)):
+            if updated.ped_waiting_period_months is None or updated.ped_waiting_period_months < int(float(val)):
                 updated.ped_waiting_period_months = int(float(val))
                 notes.append(f"Applied Admin Global Rule: PED Waiting Period {int(float(val))} months.")
 
         elif code == "GLOBAL_CO_PAYMENT" and val is not None:
-            if updated.co_payment_percent < float(val):
+            if updated.co_payment_percent is None or updated.co_payment_percent < float(val):
                 updated.co_payment_percent = float(val)
                 notes.append(f"Applied Admin Global Rule: Co-payment floor {float(val)}%.")
 
         elif code == "GLOBAL_DEDUCTIBLE" and val is not None:
-            if updated.deductible_amount < float(val):
+            if updated.deductible_amount is None or updated.deductible_amount < float(val):
                 updated.deductible_amount = float(val)
                 notes.append(f"Applied Admin Global Rule: Deductible floor INR {float(val):,.0f}.")
 
@@ -67,6 +68,13 @@ def apply_global_rules_to_policy(
                     updated.exclusions.append(item)
                     notes.append(f"Applied Admin Global Exclusion: {item}.")
 
+    for field in ("room_rent_limit_per_day", "icu_limit_per_day", "waiting_period_days",
+                  "ped_waiting_period_months", "co_payment_percent", "deductible_amount",
+                  "sub_limits", "exclusions"):
+        if getattr(updated, field) != getattr(policy, field):
+            updated.field_sources[field] = {
+                "status": "Average Estimated", "evidence": "Explicitly requested illustrative baseline"
+            }
     return updated, notes
 
 
@@ -79,12 +87,21 @@ def resolve_effective_room_limit(policy: PolicyCreate) -> Optional[float]:
     return None
 
 
+def matching_disease_wait(policy, treatment_name):
+    for name, months in policy.disease_waiting_periods.items():
+        if name.strip().lower() == treatment_name.strip().lower():
+            return name, months
+    return None
+
+
 def find_matching_exclusion(policy: PolicyCreate, treatment_name: str) -> Optional[str]:
     """Check if the treatment name matches any policy exclusion."""
     t_lower = treatment_name.lower()
+    generic = {"surgery", "treatment", "procedure", "non-accidental", "and", "the"}
     for excl in policy.exclusions:
-        keywords = [w.strip().lower() for w in excl.replace("/", " ").split() if len(w.strip()) > 3]
-        if any(kw in t_lower for kw in keywords):
+        keywords = [w.lower() for w in excl.replace("/", " ").split()
+                    if len(w) > 3 and w.lower() not in generic]
+        if any(re.search(r"\b" + re.escape(kw) + r"\b", t_lower) for kw in keywords):
             return excl
     return None
 
@@ -94,7 +111,8 @@ def find_matching_sub_limit(policy: PolicyCreate, treatment_name: str) -> Option
     t_lower = treatment_name.lower()
     for key, limit in policy.sub_limits.items():
         k_lower = key.lower()
-        if k_lower in t_lower or any(word in t_lower for word in k_lower.split() if len(word) > 3):
+        words = re.findall(r"\w+", k_lower)
+        if words and all(re.search(r"\b" + re.escape(word) + r"\b", t_lower) for word in words):
             return key, float(limit)
     return None
 
@@ -171,7 +189,7 @@ def verify_policy_rules(
         )
 
     # 3. Pre-existing disease (PED) waiting period
-    ped_days_required = policy.ped_waiting_period_months * 30
+    ped_days_required = (policy.ped_waiting_period_months or 0) * 30
     if expenses.is_pre_existing_condition:
         if expenses.policy_tenure_days < ped_days_required:
             results.append(
@@ -209,7 +227,7 @@ def verify_policy_rules(
 
     # 4. Room rent limit check
     room_limit = resolve_effective_room_limit(policy)
-    normal_days = max(1, expenses.hospitalization_days - expenses.icu_days)
+    normal_days = max(0, expenses.hospitalization_days - expenses.icu_days)
     if room_limit is not None and expenses.room_charges > 0:
         allowed_room = round(room_limit * normal_days, 2)
         if expenses.room_charges > allowed_room:
@@ -362,4 +380,13 @@ def verify_policy_rules(
             )
         )
 
+    disease_wait = matching_disease_wait(policy, expenses.treatment_name)
+    if disease_wait:
+        name, months = disease_wait
+        satisfied = expenses.policy_tenure_days >= months * 30
+        results.append(RuleCheckResult(
+            rule_code="DISEASE_WAITING_PERIOD", rule_name=f"{name} waiting period",
+            category="waiting_period", status="PASS" if satisfied else "FAIL",
+            reason=f"Recorded waiting period is {months} months; tenure is {expenses.policy_tenure_days} days.",
+        ))
     return results

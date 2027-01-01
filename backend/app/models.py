@@ -15,16 +15,34 @@ class PolicyCreate(BaseModel):
     room_rent_limit_per_day: Optional[float] = Field(default=None, ge=0)
     room_rent_limit_percent: Optional[float] = Field(default=None, ge=0, le=100)
     icu_limit_per_day: Optional[float] = Field(default=None, ge=0)
-    waiting_period_days: int = Field(default=30, ge=0)
-    ped_waiting_period_months: int = Field(default=24, ge=0)
-    co_payment_percent: float = Field(default=0.0, ge=0, le=100)
-    deductible_amount: float = Field(default=0.0, ge=0)
-    pre_hospitalization_days: int = Field(default=30, ge=0)
-    post_hospitalization_days: int = Field(default=60, ge=0)
+    waiting_period_days: Optional[int] = Field(default=None, ge=0)
+    ped_waiting_period_months: Optional[int] = Field(default=None, ge=0)
+    co_payment_percent: Optional[float] = Field(default=None, ge=0, le=100)
+    deductible_amount: Optional[float] = Field(default=None, ge=0)
+    pre_hospitalization_days: Optional[int] = Field(default=None, ge=0)
+    post_hospitalization_days: Optional[int] = Field(default=None, ge=0)
     exclusions: List[str] = Field(default_factory=list)
     sub_limits: Dict[str, float] = Field(default_factory=dict)
     raw_extracted_fields: Dict[str, Any] = Field(default_factory=dict)
     source_filename: Optional[str] = None
+    field_sources: Dict[str, Any] = Field(default_factory=dict)
+    conditions: List[Dict[str, Any]] = Field(default_factory=list)
+    disease_waiting_periods: Dict[str, int] = Field(default_factory=dict)
+
+    def require_calculable(self, expenses):
+        missing = [name for name in ("waiting_period_days", "co_payment_percent", "deductible_amount")
+                   if getattr(self, name) is None]
+        if expenses.is_pre_existing_condition and self.ped_waiting_period_months is None:
+            missing.append("ped_waiting_period_months")
+        for charge, field, has_limit in (
+            (expenses.room_charges, "room_rent_limit_per_day",
+             self.room_rent_limit_per_day is not None or self.room_rent_limit_percent is not None),
+            (expenses.icu_charges, "icu_limit_per_day", self.icu_limit_per_day is not None),
+        ):
+            if charge > 0 and not has_limit and self.field_sources.get(field, {}).get("value_mode") != "unlimited":
+                missing.append(field)
+        if missing:
+            raise ValueError("Policy values require review before calculation: " + ", ".join(missing))
 
 
 class PolicyTextExtractRequest(BaseModel):
@@ -64,6 +82,15 @@ class ExpenseInput(BaseModel):
     doctor_fees: float = Field(default=0.0, ge=0)
     nursing_charges: float = Field(default=0.0, ge=0)
     other_expenses: float = Field(default=0.0, ge=0)
+    additional_expenses: Dict[str, float] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_expenses(self):
+        if self.icu_days > self.hospitalization_days:
+            raise ValueError("ICU days cannot exceed hospitalization days.")
+        if any(value < 0 for value in self.additional_expenses.values()):
+            raise ValueError("Additional expenses cannot be negative.")
+        return self
 
 
 class VerificationRequest(BaseModel):
@@ -73,6 +100,7 @@ class VerificationRequest(BaseModel):
     policy_id: Optional[str] = None
     expenses: ExpenseInput
     save_simulation: bool = True
+    use_illustrative_baselines: bool = False
 
 
 class RuleCheckResult(BaseModel):
@@ -95,6 +123,7 @@ class CalculationStep(BaseModel):
     amount_before: float
     deduction: float
     amount_after: float
+    source_status: str = "Calculated"
 
 
 class CalculationBreakdown(BaseModel):
@@ -134,6 +163,7 @@ class VerificationResponse(BaseModel):
     calculation: CalculationBreakdown
     z3_verification: Z3VerificationResult
     disclaimer: str
+    risk_points: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class ScenarioItem(BaseModel):
@@ -148,6 +178,7 @@ class ScenarioItem(BaseModel):
     z3_status: Literal["SAT", "UNSAT", "UNKNOWN"]
     expenses_by_category: Dict[str, float]
     rule_results: List[RuleCheckResult]
+    calculation: Optional[CalculationBreakdown] = None
 
 
 class ScenarioSimulationRequest(BaseModel):
@@ -158,6 +189,7 @@ class ScenarioSimulationRequest(BaseModel):
     room_category: Literal["General Ward", "Twin Sharing", "Single Private", "Deluxe / Suite", "ICU"] = "Single Private"
     policy_tenure_days: int = Field(default=365, ge=0)
     is_pre_existing_condition: bool = False
+    use_illustrative_baselines: bool = False
 
 
 class ScenarioSimulationResponse(BaseModel):
@@ -167,6 +199,7 @@ class ScenarioSimulationResponse(BaseModel):
     is_illustrative: bool = True
     disclaimer: str
     scenarios: List[ScenarioItem]
+    risk_points: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class ReportRequest(BaseModel):

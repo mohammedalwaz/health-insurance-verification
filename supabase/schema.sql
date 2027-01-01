@@ -1,8 +1,22 @@
--- Reference copy of Supabase public schema (applied via migrations 001, 002, 003)
--- Tables: insurance_policies, policy_rules, treatments, expense_categories, hospital_costs, simulations
+-- Local reference copy of public table structure, including changes recorded through migration 006.
+-- Documentation only. This file has not been applied to the live database.
+
+CREATE TABLE IF NOT EXISTS public.user_profiles (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    full_name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+    is_active BOOLEAN NOT NULL DEFAULT true,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    password_hash TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_profiles_email_lower ON public.user_profiles (lower(email));
 
 CREATE TABLE IF NOT EXISTS public.insurance_policies (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID REFERENCES public.user_profiles(id) ON DELETE CASCADE,
     policyholder_name TEXT,
     policy_name TEXT NOT NULL,
     insurer_name TEXT NOT NULL,
@@ -27,7 +41,7 @@ CREATE TABLE IF NOT EXISTS public.insurance_policies (
 
 CREATE TABLE IF NOT EXISTS public.policy_rules (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    policy_id UUID NOT NULL REFERENCES public.insurance_policies(id) ON DELETE CASCADE,
+    policy_id UUID REFERENCES public.insurance_policies(id) ON DELETE CASCADE,
     rule_code TEXT NOT NULL,
     rule_category TEXT NOT NULL,
     rule_name TEXT NOT NULL,
@@ -36,8 +50,10 @@ CREATE TABLE IF NOT EXISTS public.policy_rules (
     threshold_unit TEXT,
     rule_params JSONB NOT NULL DEFAULT '{}'::jsonb,
     is_active BOOLEAN NOT NULL DEFAULT true,
+    is_global_rule BOOLEAN NOT NULL DEFAULT false,
     description TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS public.treatments (
@@ -76,6 +92,7 @@ CREATE TABLE IF NOT EXISTS public.hospital_costs (
 
 CREATE TABLE IF NOT EXISTS public.simulations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID REFERENCES public.user_profiles(id) ON DELETE CASCADE,
     policy_id UUID REFERENCES public.insurance_policies(id) ON DELETE SET NULL,
     treatment_id UUID REFERENCES public.treatments(id) ON DELETE SET NULL,
     treatment_name TEXT NOT NULL,
@@ -94,3 +111,11 @@ CREATE TABLE IF NOT EXISTS public.simulations (
     scenario_comparison JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE INDEX IF NOT EXISTS idx_insurance_policies_user_id ON public.insurance_policies (user_id);
+CREATE INDEX IF NOT EXISTS idx_policy_rules_policy_id ON public.policy_rules (policy_id);
+CREATE INDEX IF NOT EXISTS idx_hospital_costs_category_id ON public.hospital_costs (category_id);
+CREATE INDEX IF NOT EXISTS idx_hospital_costs_treatment_id ON public.hospital_costs (treatment_id);
+CREATE INDEX IF NOT EXISTS idx_simulations_created_at ON public.simulations (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_simulations_policy_id ON public.simulations (policy_id);
+CREATE INDEX IF NOT EXISTS idx_simulations_user_id ON public.simulations (user_id);

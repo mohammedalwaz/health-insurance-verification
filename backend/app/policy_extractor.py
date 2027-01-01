@@ -4,6 +4,7 @@ Never invents missing values or defaults to any specific insurer.
 """
 
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -60,6 +61,7 @@ def _split_pages(raw_text: str) -> List[Tuple[int, str]]:
 
 def _normalize_text(text: str) -> str:
     """Normalize horizontal whitespace while preserving line breaks."""
+    text = unicodedata.normalize("NFKC", text).replace("â‚¹", "₹")
     lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in text.splitlines()]
     return "\n".join(ln for ln in lines if ln)
 
@@ -86,6 +88,32 @@ def _parse_indian_amount(raw_num: str, unit: Optional[str] = None) -> Optional[f
         elif "lakh" in u or "lac" in u:
             val *= 100_000
     return round(val, 2)
+
+
+def _parse_amount_words(text: str) -> Optional[float]:
+    small = dict(zip(
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(),
+        range(20)))
+    small.update(dict(zip("twenty thirty forty fifty sixty seventy eighty ninety".split(), range(20, 100, 10))))
+    scales = {"thousand": 1000, "lakh": 100000, "lakhs": 100000, "lac": 100000,
+              "lacs": 100000, "crore": 10000000, "crores": 10000000}
+    total = current = 0
+    words = text.lower().replace("-", " ").split()
+    if not words:
+        return None
+    for word in words:
+        if word in ("and", "only"):
+            continue
+        if word in small:
+            current += small[word]
+        elif word == "hundred":
+            current = (current or 1) * 100
+        elif word in scales:
+            total += (current or 1) * scales[word]
+            current = 0
+        else:
+            return None
+    return float(total + current)
 
 
 def _identify_insurer(
@@ -312,8 +340,8 @@ def extract_policy_fields(raw_text: str) -> Tuple[Dict[str, Any], List[str], Dic
         text,
         pages,
         [
-            r"Sum\s+Insured\s*[:\-]?\s*(?:Rs\.?|INR|₹)?\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?|Crores?|Cr)?",
-            r"(?:Base\s+)?Coverage\s+Amount\s*[:\-]?\s*(?:Rs\.?|INR|₹)?\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?|Crores?|Cr)?",
+            r"Sum\s+Insured\s*[:\-]?\s*(?:Rs\.?|INR|Rupees|₹)?\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?|Crores?|Cr)?",
+            r"(?:Base\s+)?Coverage\s+Amount\s*[:\-]?\s*(?:Rs\.?|INR|Rupees|₹)?\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?|Crores?|Cr)?",
         ],
     )
     extracted["sum_insured"] = sum_insured
@@ -336,7 +364,7 @@ def extract_policy_fields(raw_text: str) -> Tuple[Dict[str, Any], List[str], Dic
         text,
         pages,
         [
-            r"Room\s+Rent(?:\s+Limit)?\s*[:\-]?\s*(?:Up\s+to\s*)?(?:Rs\.?|INR|₹)\s*([\d,]+(?:\.\d+)?)\s*(?:per\s+day|/day)?",
+            r"Room\s+Rent(?:\s+Limit)?\s*[:\-]?\s*(?:Up\s+to\s*)?(?:Rs\.?|INR|Rupees|₹)\s*([\d,]+(?:\.\d+)?)\s*(?:per\s+day|/day)?",
         ],
     )
     room_pct_match = re.search(
@@ -382,7 +410,7 @@ def extract_policy_fields(raw_text: str) -> Tuple[Dict[str, Any], List[str], Dic
         text,
         pages,
         [
-            r"ICU(?:\s+Charges|\s+Limit)?\s*[:\-]?\s*(?:Up\s+to\s*)?(?:Rs\.?|INR|₹)\s*([\d,]+(?:\.\d+)?)\s*(?:per\s+day|/day)?",
+            r"ICU(?:\s+Charges|\s+Limit)?\s*[:\-]?\s*(?:Up\s+to\s*)?(?:Rs\.?|INR|Rupees|₹)\s*([\d,]+(?:\.\d+)?)\s*(?:per\s+day|/day)?",
         ],
     )
     icu_pct_match = re.search(
@@ -496,7 +524,7 @@ def extract_policy_fields(raw_text: str) -> Tuple[Dict[str, Any], List[str], Dic
         text,
         pages,
         [
-            r"Deductible\s*[:\-]?\s*(?:Rs\.?|INR|₹)\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?)?",
+            r"Deductible\s*[:\-]?\s*(?:Rs\.?|INR|Rupees|₹)\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?)?",
         ],
     )
     extracted["deductible_amount"] = deductible
@@ -549,15 +577,108 @@ def extract_policy_fields(raw_text: str) -> Tuple[Dict[str, Any], List[str], Dic
     # 14. Sub-limits
     sub_limits: Dict[str, float] = {}
     sub_patterns = [
-        ("Cataract", r"Cataract[^.\n]{0,50}(?:Rs\.?|INR|₹)\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?)?"),
-        ("Maternity", r"Maternity[^.\n]{0,50}(?:Rs\.?|INR|₹)\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?)?"),
-        ("Knee Replacement", r"Knee\s+Replacement[^.\n]{0,50}(?:Rs\.?|INR|₹)\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?)?"),
-        ("Hernia", r"Hernia[^.\n]{0,50}(?:Rs\.?|INR|₹)\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?)?"),
+        ("Cataract", r"Cataract[^.\n]{0,50}(?:Rs\.?|INR|Rupees|₹)\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?)?"),
+        ("Maternity", r"Maternity[^.\n]{0,50}(?:Rs\.?|INR|Rupees|₹)\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?)?"),
+        ("Knee Replacement", r"Knee\s+Replacement[^.\n]{0,50}(?:Rs\.?|INR|Rupees|₹)\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?)?"),
+        ("Hernia", r"Hernia[^.\n]{0,50}(?:Rs\.?|INR|Rupees|₹)\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?)?"),
     ]
     for label, pat in sub_patterns:
         val, _, _ = _extract_amounts_with_conflicts(text, pages, [pat])
         if val is not None:
             sub_limits[label] = val
     extracted["sub_limits"] = sub_limits
+    if sub_limits:
+        evidence = [(page, line) for page, body in pages for line in body.splitlines()
+                    if any(name.lower() in line.lower() for name in sub_limits)]
+        sources["sub_limits"] = {
+            "status": "requires_verification", "page": evidence[0][0] if evidence else None,
+            "evidence": [line for _, line in evidence[:10]],
+        }
 
+    for field, label in (("sum_insured", r"Sum\s+Insured"), ("deductible_amount", "Deductible"),
+                         ("room_rent_limit_per_day", r"Room\s+Rent(?:\s+Limit)?"),
+                         ("icu_limit_per_day", r"ICU(?:\s+Limit)?")):
+        if extracted.get(field) is not None:
+            continue
+        match = re.search(r"(?im)\b" + label + r"\s*[:\-]?\s*Rupees\s+([a-z][a-z -]+)\s*$", text)
+        amount = _parse_amount_words(match.group(1)) if match else None
+        if amount is not None:
+            extracted[field] = amount
+            sources[field] = {"status": "direct", "page": _find_page_for_snippet(pages, match.group()),
+                              "evidence": match.group().strip()}
+            if field in unavailable:
+                unavailable.remove(field)
+            notes[field] = "Extracted from written currency amount."
+
+    # Resolve units before interpreting a numeric room limit as currency.
+    pct = re.search(
+        r"Room\s+Rent(?:\s+Limit)?\s*[:\-]?\s*(?:Up\s+to\s*)?"
+        r"(?:(?:Rs\.?|INR|Rupees|₹|Rupees)\s*)?(\d+(?:\.\d+)?)\s*%\s*of\s*(?:Sum\s+Insured|SI)",
+        text, re.I,
+    )
+    if pct:
+        extracted["room_rent_limit_percent"] = float(pct.group(1))
+        extracted["room_rent_limit_per_day"] = None
+        sources["room_rent_limit_per_day"] = {
+            "status": "direct", "page": _find_page_for_snippet(pages, pct.group()), "evidence": pct.group()
+        }
+        conflicts.pop("room_rent_limit_per_day", None)
+
+    # Initial and PED periods have different meanings. Only accept explicit initial labels.
+    initial, initial_ev = _extract_int(text, [
+        r"\bInitial\s+Waiting\s+Period\s*[:\-]?\s*(\d+)\s*days?\b",
+        r"\bInitial\s+Waiting\s+Period\s+of\s+(\d+)\s*days?\b",
+        r"\bInitial\s+waiting\s+(?:period\s+)?of\s+(\d+)\s*days?\b",
+    ])
+    extracted["waiting_period_days"] = initial
+    if initial is None:
+        if "waiting_period_days" not in unavailable:
+            unavailable.append("waiting_period_days")
+        sources["waiting_period_days"] = {"status": "unavailable", "page": None, "evidence": None}
+    else:
+        if "waiting_period_days" in unavailable:
+            unavailable.remove("waiting_period_days")
+        sources["waiting_period_days"] = {"status": "direct", "page": _find_page_for_snippet(pages, initial_ev), "evidence": initial_ev}
+
+    # Match exclusion terms only inside explicitly exclusion-labelled clauses.
+    exclusion_lines = [line for line in text.splitlines()
+                       if re.search(r"\b(?:excluded|exclusions?|not\s+covered)\b", line, re.I)
+                       and not re.search(r"\b(?:not\s+excluded|no\s+exclusions?|is\s+covered|are\s+covered)\b", line, re.I)]
+    extracted["exclusions"] = [label for label, pat in COMMON_EXCLUSIONS
+                               if any(re.search(pat, line, re.I) for line in exclusion_lines)]
+    sources["exclusions"] = {"status": "requires_verification", "evidence": exclusion_lines[:10], "page": None}
+    clauses = []
+    for page, body in pages:
+        for line in body.splitlines():
+            if re.search(r"\b(waiting\s+period|claim\s+documents?|documentation|exclusions?|sub[\s-]?limits?)\b", line, re.I):
+                clauses.append({"text": line[:500], "page": page, "status": "requires_verification"})
+    extracted["conditions"] = clauses[:100]
+    disease_waits = {}
+    for m in re.finditer(
+        r"(?im)^\s*([A-Za-z][A-Za-z /-]{2,50}?)\s+(?:specific\s+)?waiting\s+period"
+        r"\s*[:\-]?\s*(\d+)\s*(months?|years?)\b", text
+    ):
+        name = m.group(1).strip()
+        if not re.search(r"initial|pre[ -]?existing|\bPED\b", name, re.I):
+            disease_waits[name] = int(m.group(2)) * (12 if m.group(3).lower().startswith("year") else 1)
+    extracted["disease_waiting_periods"] = disease_waits
+    if disease_waits:
+        sources["disease_waiting_periods"] = {
+            "status": "requires_verification",
+            "evidence": [line for _, body in pages for line in body.splitlines()
+                         if any(name.lower() in line.lower() for name in disease_waits)][:10],
+        }
+
+    # General labelled treatment caps, retaining evidence for review.
+    for m in re.finditer(
+        r"(?im)^\s*(?:Sub[\s-]?limit[s]?\s*[:\-]?\s*)?"
+        r"([A-Za-z][A-Za-z /-]{2,60}?)\s+(?:up\s+to|maximum|capped\s+at)\s*"
+        r"(?:Rs\.?|INR|Rupees|₹|Rupees)\s*([\d,]+(?:\.\d+)?)\s*(Lakhs?|Lacs?|Crores?|Cr)?\b",
+        text,
+    ):
+        amount = _parse_indian_amount(m.group(2), m.group(3))
+        if amount is not None:
+            extracted["sub_limits"].setdefault(m.group(1).strip(), amount)
+    if extracted["sub_limits"] and "sub_limits" not in sources:
+        sources["sub_limits"] = {"status": "requires_verification", "evidence": "Labelled treatment cap"}
     return extracted, unavailable, notes, sources, conflicts

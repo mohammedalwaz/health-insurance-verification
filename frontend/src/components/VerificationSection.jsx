@@ -164,6 +164,7 @@ export default function VerificationSection({ verification, onRunVerification, l
                   Step {step.step_number}: {step.title}
                 </p>
                 <p className="text-xs text-slate-600 mt-0.5">{step.description}</p>
+                <p className="text-xs text-slate-500">{step.source_status}</p>
               </div>
               <div className="flex items-center gap-4 text-xs font-mono shrink-0">
                 <span className="text-slate-500">Before: {fmt(step.amount_before)}</span>

@@ -36,6 +36,7 @@ from .models import (
 )
 from .pdf_processor import extract_text_from_pdf_bytes
 from .policy_extractor import extract_policy_fields
+from .policy_insights import policy_risk_points
 from .report_generator import generate_pdf_report
 from .rule_engine import apply_global_rules_to_policy, verify_policy_rules
 from .simulator import run_scenario_simulation
@@ -259,6 +260,35 @@ async def extract_policy_from_pdf(
     )
 
 
+def policy_storage_payload(policy):
+    data = policy.model_dump()
+    # The existing live columns are NOT NULL. Track unknowns explicitly in JSON
+    # and restore them at the API boundary without a database migration.
+    numeric_fields = ("waiting_period_days", "ped_waiting_period_months", "co_payment_percent",
+                      "deductible_amount", "pre_hospitalization_days", "post_hospitalization_days")
+    unknown = [field for field in numeric_fields if data[field] is None]
+    for field in unknown:
+        data[field] = 0
+    metadata = {"field_sources": data.pop("field_sources"), "conditions": data.pop("conditions"),
+                "disease_waiting_periods": data.pop("disease_waiting_periods"), "unknown_fields": unknown}
+    data["raw_extracted_fields"] = {**data.get("raw_extracted_fields", {}), "_healthguard": metadata}
+    return data
+
+
+def restore_policy_metadata(row):
+    if not row:
+        return row
+    meta = (row.get("raw_extracted_fields") or {}).get("_healthguard", {})
+    return {**row, **{field: None for field in meta.get("unknown_fields", [])},
+            "field_sources": meta.get("field_sources", {}), "conditions": meta.get("conditions", []),
+            "disease_waiting_periods": meta.get("disease_waiting_periods", {})}
+
+
+@router.post("/policies/risks")
+def preview_policy_risks(policy: PolicyCreate):
+    return {"risk_points": policy_risk_points(policy)}
+
+
 @router.post("/policies")
 def create_policy(
     policy: PolicyCreate,
@@ -267,7 +297,7 @@ def create_policy(
     """Save a verified/edited policy owned by the authenticated user."""
     db = _get_db(user)
     try:
-        return db.create_policy(policy.model_dump(), user_id=user.id)
+        return restore_policy_metadata(db.create_policy(policy_storage_payload(policy), user_id=user.id))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -281,7 +311,7 @@ def update_policy(
     """Update an existing policy owned by the authenticated user."""
     db = _get_db(user)
     try:
-        return db.update_policy(policy_id, policy.model_dump(), user_id=user.id)
+        return restore_policy_metadata(db.update_policy(policy_id, policy_storage_payload(policy), user_id=user.id))
     except Exception as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -289,7 +319,7 @@ def update_policy(
 @router.get("/policies")
 def list_my_policies(user: AuthenticatedUser = Depends(get_current_user)):
     db = _get_db(user)
-    return {"policies": db.list_policies(user_id=user.id)}
+    return {"policies": [restore_policy_metadata(row) for row in db.list_policies(user_id=user.id)]}
 
 
 @router.get("/policies/{policy_id}")
@@ -304,7 +334,7 @@ def get_policy(
     if policy.get("user_id") != user.id and user.role != "admin":
         raise HTTPException(status_code=403, detail="Access denied.")
     rules = db.get_policy_rules(policy_id)
-    return {"policy": policy, "rules": rules}
+    return {"policy": restore_policy_metadata(policy), "rules": rules}
 
 
 @router.post("/verify", response_model=VerificationResponse)
@@ -314,8 +344,12 @@ def verify_and_calculate(
 ):
     """Run rule verification (with active admin global rules), calculation, and Z3 Solver."""
     db = _get_db(user)
-    global_rules = db.list_global_rules(active_only=True) if db.is_connected else []
+    global_rules = db.list_global_rules(active_only=True) if db.is_connected and req.use_illustrative_baselines else []
     effective_policy, global_notes = apply_global_rules_to_policy(req.policy, global_rules)
+    try:
+        effective_policy.require_calculable(req.expenses)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     rule_results = verify_policy_rules(effective_policy, req.expenses, global_rule_notes=global_notes)
     calc = calculate_insurance_claim(effective_policy, req.expenses)
@@ -354,6 +388,7 @@ def verify_and_calculate(
         calculation=calc,
         z3_verification=z3_res,
         disclaimer=EDUCATIONAL_DISCLAIMER,
+        risk_points=policy_risk_points(effective_policy),
     )
 
 
@@ -364,13 +399,13 @@ def simulate_scenarios(
 ):
     """Simulate Low, Average, and High hospitalization cost scenarios."""
     db = _get_db(user)
-    global_rules = db.list_global_rules(active_only=True) if db.is_connected else []
+    global_rules = db.list_global_rules(active_only=True) if db.is_connected and req.use_illustrative_baselines else []
     effective_policy, _ = apply_global_rules_to_policy(req.policy, global_rules)
     effective_req = req.model_copy(update={"policy": effective_policy})
     try:
         return run_scenario_simulation(db, effective_req)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/simulations")

@@ -1,3 +1,5 @@
+import { formatApiError } from './formatApiError.js';
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 const TOKEN_KEY = 'hv_access_token';
 
@@ -34,7 +36,7 @@ async function request(path, options = {}) {
     let detail = `Request failed (${res.status})`;
     try {
       const err = await res.json();
-      detail = err.detail || detail;
+      detail = formatApiError(err.detail, detail);
     } catch {
       // ignore json parse error
     }
@@ -105,6 +107,9 @@ export const api = {
     }),
 
   listPolicies: () => request('/api/policies'),
+  policyRisks: (policy) => request('/api/policies/risks', {
+    method: 'POST', body: JSON.stringify(policy),
+  }),
   listTreatments: () => request('/api/treatments'),
   listExpenseCategories: () => request('/api/expense-categories'),
   getTreatmentCosts: (treatmentId) => request(`/api/treatments/${treatmentId}/costs`),

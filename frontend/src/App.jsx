@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import Navbar from './components/Navbar';
 import DashboardSection from './components/DashboardSection';
@@ -10,6 +10,7 @@ import VerificationSection from './components/VerificationSection';
 import SimulationSection from './components/SimulationSection';
 import ReportsSection from './components/ReportsSection';
 import AccountSection from './components/AccountSection';
+import PolicyRiskPoints from './components/PolicyRiskPoints';
 import WelcomeAuthPage from './components/WelcomeAuthPage';
 import AdminNavbar from './components/admin/AdminNavbar';
 import AdminDashboardSection from './components/admin/AdminDashboardSection';
@@ -74,8 +75,10 @@ export default function App() {
   const [expenses, setExpenses] = useState(DEFAULT_EXPENSES);
   const [verification, setVerification] = useState(null);
   const [simulationData, setSimulationData] = useState(null);
+  const [riskPoints, setRiskPoints] = useState([]);
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState(null);
+  const inputRevision = useRef(0);
 
   const notify = (type, message) => {
     setToast({ type, message });
@@ -128,6 +131,24 @@ export default function App() {
     syncAuthenticatedUser();
   }, []);
 
+  useEffect(() => {
+    inputRevision.current += 1;
+    setVerification(null);
+    setSimulationData(null);
+  }, [policy, expenses, selectedTreatmentId]);
+
+  useEffect(() => {
+    setRiskPoints([]);
+    if (!policy.policy_name || !policy.insurer_name || policy.sum_insured === '' || policy.sum_insured == null) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      api.policyRisks({ ...policy, sum_insured: Number(policy.sum_insured) })
+        .then((r) => { if (current) setRiskPoints(r.risk_points || []); })
+        .catch(() => {});
+    }, 350);
+    return () => { current = false; clearTimeout(timer); };
+  }, [policy]);
+
   const handleLogout = () => {
     clearAuthToken();
     setCurrentUser(null);
@@ -159,6 +180,12 @@ export default function App() {
       sub_limits: ext.sub_limits ?? {},
       raw_extracted_fields: ext,
       source_filename: filename,
+      field_sources: Object.fromEntries(Object.entries(result.field_sources || {}).map(([key, source]) => [
+        key, { ...source, status: source.status === 'direct' ? 'Extracted from Policy' :
+          source.status === 'unavailable' ? 'Not Available' : 'Requires Verification' }
+      ])),
+      conditions: ext.conditions || [],
+      disease_waiting_periods: ext.disease_waiting_periods || {},
     });
     setUnavailableFields(result.unavailable_fields || []);
     setConfidenceNotes(result.confidence_notes || {});
@@ -177,7 +204,10 @@ export default function App() {
 
   const buildSanitizedPolicy = () => ({
     ...policy,
-    sum_insured: Number(policy.sum_insured || 0),
+    sum_insured: policy.sum_insured === '' || policy.sum_insured == null ? null : Number(policy.sum_insured),
+    ...Object.fromEntries(['waiting_period_days', 'ped_waiting_period_months', 'co_payment_percent',
+      'deductible_amount', 'pre_hospitalization_days', 'post_hospitalization_days'].map((key) =>
+      [key, policy[key] === '' || policy[key] == null ? null : Number(policy[key])])),
     room_rent_limit_per_day:
       policy.room_rent_limit_per_day === '' || policy.room_rent_limit_per_day === null
         ? null
@@ -189,6 +219,8 @@ export default function App() {
   });
 
   const handleRunVerification = async () => {
+    const revision = inputRevision.current;
+    setVerification(null);
     setLoading(true);
     try {
       const res = await api.verifyClaim({
@@ -197,6 +229,7 @@ export default function App() {
         expenses,
         save_simulation: true,
       });
+      if (revision !== inputRevision.current) return;
       setVerification(res);
       setActiveTab('verification');
       notify('success', `Verification complete — Z3 Solver: ${res.z3_verification.status}`);
@@ -209,6 +242,8 @@ export default function App() {
 
   const handleRunSimulation = async () => {
     if (!selectedTreatmentId) return;
+    const revision = inputRevision.current;
+    setSimulationData(null);
     setLoading(true);
     try {
       const res = await api.simulateScenarios({
@@ -218,6 +253,7 @@ export default function App() {
         policy_tenure_days: expenses.policy_tenure_days,
         is_pre_existing_condition: expenses.is_pre_existing_condition,
       });
+      if (revision !== inputRevision.current) return;
       setSimulationData(res);
       notify('success', `Simulated Low, Average & High scenarios for ${res.treatment_name}.`);
     } catch (err) {
@@ -315,7 +351,7 @@ export default function App() {
         )}
 
         {activeTab === 'policy' && (
-          <PolicyDetailsSection
+          <><PolicyDetailsSection
             policy={policy}
             setPolicy={setPolicy}
             unavailableFields={unavailableFields}
@@ -326,17 +362,17 @@ export default function App() {
             setPolicyId={setPolicyId}
             notify={notify}
             onNext={() => setActiveTab('estimation')}
-          />
+          /><PolicyRiskPoints points={riskPoints} /></>
         )}
 
         {activeTab === 'estimation' && (
-          <CostEstimationSection
+          <><CostEstimationSection
             treatments={treatments}
             selectedTreatmentId={selectedTreatmentId}
             setSelectedTreatmentId={setSelectedTreatmentId}
             onApplyEstimate={handleApplyEstimate}
             notify={notify}
-          />
+          /><PolicyRiskPoints points={riskPoints} /></>
         )}
 
         {activeTab === 'expenses' && (
@@ -349,27 +385,27 @@ export default function App() {
         )}
 
         {activeTab === 'verification' && (
-          <VerificationSection
+          <><VerificationSection
             verification={verification}
             onRunVerification={handleRunVerification}
             loading={loading}
-          />
+          /><PolicyRiskPoints points={verification?.risk_points || riskPoints} /></>
         )}
 
         {activeTab === 'simulation' && (
-          <SimulationSection
+          <><SimulationSection
             treatments={treatments}
             selectedTreatmentId={selectedTreatmentId}
             setSelectedTreatmentId={setSelectedTreatmentId}
             simulationData={simulationData}
             onRunSimulation={handleRunSimulation}
             loading={loading}
-          />
+          /><PolicyRiskPoints points={simulationData?.risk_points || riskPoints} /></>
         )}
 
         {activeTab === 'reports' && (
           <ReportsSection
-            policy={policy}
+            policy={buildSanitizedPolicy()}
             expenses={expenses}
             verification={verification}
             simulationData={simulationData}
@@ -383,6 +419,10 @@ export default function App() {
             onProfileUpdated={(updated) => setCurrentUser((u) => ({ ...u, full_name: updated.full_name }))}
             onLoadPolicy={(p) => {
               setPolicy(p);
+              setUnavailableFields([]);
+              setConfidenceNotes({});
+              setFieldSources({});
+              setConflicts({});
               setPolicyId(p.id);
               setActiveTab('policy');
               notify('success', `Loaded policy '${p.policy_name}'.`);

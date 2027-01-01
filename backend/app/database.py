@@ -277,7 +277,20 @@ class DatabaseService:
                     "description": "Maximum eligible ICU charges per day.",
                 }
             )
-        self.client.table("policy_rules").insert(rules).execute()
+        metadata = (policy.get("raw_extracted_fields") or {}).get("_healthguard") or {}
+        sources = metadata.get("field_sources", {})
+        unknown = set(metadata.get("unknown_fields", []))
+        fields = {
+            "SUM_INSURED_CAP": "sum_insured", "INITIAL_WAITING_PERIOD": "waiting_period_days",
+            "PED_WAITING_PERIOD": "ped_waiting_period_months", "CO_PAYMENT": "co_payment_percent",
+            "DEDUCTIBLE": "deductible_amount", "ROOM_RENT_DAILY_CAP": "room_rent_limit_per_day",
+            "ICU_DAILY_CAP": "icu_limit_per_day",
+        }
+        rules = [r for r in rules if fields[r["rule_code"]] not in unknown
+                 and policy.get(fields[r["rule_code"]]) is not None
+                 and sources.get(fields[r["rule_code"]], {}).get("status") != "Average Estimated"]
+        if rules:
+            self.client.table("policy_rules").insert(rules).execute()
 
     # ------------------------------------------
     # Simulations / Verifications

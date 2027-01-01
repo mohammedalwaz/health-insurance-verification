@@ -129,6 +129,16 @@ export default function SimulationSection({
               </tbody>
             </table>
           </div>
+          {simulationData.scenarios.map((s) => s.calculation && (
+            <details key={s.scenario_name} className="rounded-xl border bg-white p-4 text-sm">
+              <summary className="cursor-pointer font-semibold">{s.scenario_name} deduction breakdown</summary>
+              {s.calculation.steps.map((step) => (
+                <p key={step.step_number} className="mt-2">
+                  <strong>{step.title}</strong> · {fmt(step.deduction)} · {step.description}
+                </p>
+              ))}
+            </details>
+          ))}
         </>
       )}
     </div>
