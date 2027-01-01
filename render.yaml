@@ -12,6 +12,16 @@ services:
         sync: false
       - key: ALLOWED_ORIGINS
         sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_EXPIRE_HOURS
+        sync: false
+      - key: DEMO_ADMIN_EMAIL
+        sync: false
+      - key: DEMO_ADMIN_PASSWORD
+        sync: false
+      - key: DEMO_ADMIN_NAME
+        sync: false
 
   - type: web
     name: health-insurance-verification-ui
