@@ -68,11 +68,11 @@ py -m venv .venv
 npm --prefix frontend ci
 ```
 
-Copy the example to the backend directory and fill in your existing Supabase
+Copy the backend example and fill in your existing Supabase
 project URL and backend key. Keep the resulting file local.
 
 ```powershell
-Copy-Item .env.example backend/.env
+Copy-Item backend/.env.example backend/.env
 ```
 
 Create `frontend/.env.local` with the API address:
@@ -98,6 +98,31 @@ Open http://localhost:5173 . The API health endpoint is
 http://localhost:8000/api/health and API documentation is at
 http://localhost:8000/docs . A disconnected Supabase configuration leaves
 database-backed features unavailable.
+
+To check the configured database without changing records, run from the root:
+
+```powershell
+Set-Location backend
+..\.venv\Scripts\python.exe check_database.py
+Set-Location ..
+```
+
+The health endpoint reports whether a Supabase client was configured.
+The separate database check performs a zero-row read to test connectivity.
+Set `VITE_API_BASE_URL` in `frontend/.env.local` if using a different API address.
+Restart Vite after changing that file.
+
+Alternatively, after installing dependencies and configuring `backend/.env`,
+start both local servers from the repository root with:
+
+```powershell
+.\start-local.ps1
+```
+
+Open http://127.0.0.1:5173 . The launcher waits for the backend health endpoint
+and stops its backend process when the frontend exits. Backend logs are in
+`.local-run`. If port 8000 or 5173 is occupied, stop the conflicting server
+before launching.
 
 ### Offline checks
 
